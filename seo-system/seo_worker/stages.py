@@ -329,10 +329,12 @@ def stage_build(ctx: Ctx) -> dict:
         texts = [r[0] for r in conn.execute("select answer_text from ai_answers where run_id = %s",
                                             (run["id"],)).fetchall()]
         competitors = sorted({d for t in texts for d in domains_in(t)})[:15]
+        questions = conn.execute("select questions from question_sets where id = %s",
+                                 (run["question_set_id"],)).fetchone()[0]
         results.append(build_artefact(
             ctx, "ai_visibility", (TEMPLATES / "ai_visibility.html.j2").read_text(),
             meta + nc.compute(conn, run["id"], nc.AI_VISIBILITY),
-            {**base_ctx, "competitors": competitors}))
+            {**base_ctx, "competitors": competitors, "questions": questions}))
     failed = [r for r in results if not r["build_ok"]]
     if failed:
         raise StageError("unbound_placeholder", "; ".join(r["error"] for r in failed), False)

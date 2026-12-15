@@ -6,7 +6,7 @@ Built from `BLUEPRINT_ar` and the v1 build prompt. It lives in this folder and i
 - `DECISIONS.md`: blueprint gaps and conflicts, with proposed defaults (some need your answer)
 - `ROADMAP.md`: v1 → v2 → v3 SaaS direction
 
-Status: **Phase 1 done** (data model + migrations). Approval and isolation guards are green; the provenance guard is red until Phase 2 builds the report builder and the claims check.
+Status: **Phase 2 done**: pipeline library, worker (arq), renderer, report builder. All guards green. First real run: sapfitwear.com.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install pytest "psycopg[binary]"

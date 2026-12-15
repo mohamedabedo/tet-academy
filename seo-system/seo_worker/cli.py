@@ -138,6 +138,14 @@ def build(a):
         show_run(t, a.run_id)
 
 
+def resume(a):
+    t = _tenant_of("runs", a.run_id)
+    r, q = _runner(a.inline)
+    print("re-enqueued:", r.resume(t, a.run_id))
+    if q:
+        q.drain()
+
+
 def show_run(t, rid):
     with connect(os.environ["DATABASE_URL"], tenant_id=t) as c:
         run = c.execute("select status, error_code, cost_usd from runs where id = %s",
@@ -170,6 +178,8 @@ def main():
     p.set_defaults(fn=paste_answer)
     p = sub.add_parser("build"); p.add_argument("--run-id", required=True)
     p.add_argument("--inline", action="store_true"); p.set_defaults(fn=build)
+    p = sub.add_parser("resume"); p.add_argument("--run-id", required=True)
+    p.add_argument("--inline", action="store_true"); p.set_defaults(fn=resume)
     p = sub.add_parser("show"); p.add_argument("--run-id", required=True); p.set_defaults(fn=show)
     a = ap.parse_args()
     a.fn(a)

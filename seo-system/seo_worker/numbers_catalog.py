@@ -130,14 +130,14 @@ AI_VISIBILITY: list[NumberDef] = [
     NumberDef("aivis_captured", f"select count(*) {_A}", "ai_answers", "string_match_v1"),
     NumberDef("aivis_nonbrand_answers", f"select count(*) {_A} and not {_BRAND}", "ai_answers",
               "string_match_v1"),
-    NumberDef("aivis_nonbrand_mentions", f"select count(*) {_A} and not {_BRAND} and brand_mentioned",
-              "ai_answers", "string_match_v1"),
+    NumberDef("aivis_nonbrand_mentions", f"select count(*) filter (where brand_mentioned) {_A}"
+              f" and not {_BRAND} having count(*) > 0", "ai_answers", "string_match_v1"),
     NumberDef("aivis_brand_answers", f"select count(*) {_A} and {_BRAND}", "ai_answers",
               "string_match_v1"),
-    NumberDef("aivis_brand_mentions", f"select count(*) {_A} and {_BRAND} and brand_mentioned",
-              "ai_answers", "string_match_v1"),
-    NumberDef("aivis_cited_domain", f"select count(*) {_A} and brand_cited_domain", "ai_answers",
-              "string_match_v1"),
+    NumberDef("aivis_brand_mentions", f"select count(*) filter (where brand_mentioned) {_A}"
+              f" and {_BRAND} having count(*) > 0", "ai_answers", "string_match_v1"),
+    NumberDef("aivis_cited_domain", f"select count(*) filter (where brand_cited_domain) {_A}"
+              " having count(*) > 0", "ai_answers", "string_match_v1"),
 ] + [
     NumberDef(f"aivis_nonbrand_mentions_{e}", f"select count(*) filter (where brand_mentioned)"
               f" {_A} and engine = '{e}' and not {_BRAND} having count(*) > 0", "ai_answers",
@@ -145,7 +145,7 @@ AI_VISIBILITY: list[NumberDef] = [
     for e in ("chatgpt", "gemini", "google_ai_overview")
 ] + [
     NumberDef(f"aivis_nonbrand_answers_{e}", f"select count(*) {_A} and engine = '{e}' and not"
-              f" {_BRAND} having count(*) > 0", "ai_answers", "string_match_v1")
+              f" {_BRAND}", "ai_answers", "string_match_v1")
     for e in ("chatgpt", "gemini", "google_ai_overview")
 ]
 

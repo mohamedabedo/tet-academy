@@ -246,3 +246,71 @@ def _bad_templates():
     (d / "technical_audit.html.j2").write_text("<p>{{num:pages_typo}}</p>")
     (d / "ai_visibility.html.j2").write_text("<p>{{num:run_date}}</p>")
     return d
+
+
+def test_no_answers_means_mentions_not_measured_never_zero(site, storage, monkeypatch):
+    """A client must never read '0 mentions' when nothing was captured (D-051)."""
+    from seo_core.aivis import default_questions
+    with connect(site["app"], tenant_id=site["tenant"]) as c:
+        qs = c.execute("insert into question_sets (tenant_id, client_id, name, questions)"
+                       " values (%s,%s,'t',%s) returning id",
+                       (site["tenant"], site["client"], __import__("psycopg").types.json.Jsonb(
+                           default_questions(dialect="saudi", brand="تمر", category="تمور",
+                                             product="سكري", city="الرياض")))).fetchone()[0]
+        c.commit()
+    r, q, rid, _ = make(site, storage, monkeypatch, {"crawl": crawl_metrics, "catalog": ok,
+                                                     "render": ok})
+    with connect(site["app"], tenant_id=site["tenant"]) as c:
+        c.execute("update runs set question_set_id = %s where id = %s", (qs, rid))
+        c.commit()
+    seed_pages(site, storage, rid)
+    r.start_run(site["tenant"], rid)
+    q.drain()
+    r.request_build(site["tenant"], rid)
+    q.drain()
+    with connect(site["app"], tenant_id=site["tenant"]) as c:
+        nums = dict(c.execute(
+            "select n.key, coalesce(n.value_num::text, n.value_text) from numbers n join"
+            " artefact_versions v on v.id = n.artefact_version_id join artefacts a on"
+            " a.id = v.artefact_id where a.run_id = %s and a.kind = 'ai_visibility'", (rid,)))
+    assert nums["aivis_captured"] == "0" and nums["aivis_expected"] == "15"
+    assert nums["aivis_nonbrand_answers"] == "0"                 # a true count
+    for k in ("aivis_nonbrand_mentions", "aivis_brand_mentions", "aivis_cited_domain",
+              "aivis_nonbrand_mentions_chatgpt"):
+        assert nums[k] == "not_measured", k
+    finish_run(site, rid)
+
+
+def test_rebuild_is_not_swallowed_by_job_dedup(site, storage, monkeypatch):
+    """Regression: next-stage job ids were identical across build cycles, so the queue
+    dropped a rebuild's chain. InlineQueue dedups on job id exactly like arq."""
+    r, q, rid, _ = make(site, storage, monkeypatch, {"crawl": crawl_metrics, "catalog": ok,
+                                                     "render": ok})
+    seed_pages(site, storage, rid)
+    r.start_run(site["tenant"], rid)
+    q.drain()
+    for _ in range(2):
+        r.request_build(site["tenant"], rid)
+        q.drain()
+    run, _ = state(site, rid)
+    with connect(site["app"], tenant_id=site["tenant"]) as c:
+        versions = [v for (v,) in c.execute(
+            "select v.version from artefact_versions v join artefacts a on a.id = v.artefact_id"
+            " where a.run_id = %s and a.kind = 'technical_audit' order by 1", (rid,))]
+    assert run[0] == "ready_for_review" and versions == [1, 2]
+    finish_run(site, rid)
+
+
+def test_resume_restarts_a_run_whose_job_was_lost(site, storage, monkeypatch):
+    r, q, rid, _ = make(site, storage, monkeypatch, {"crawl": crawl_metrics, "catalog": ok,
+                                                     "render": ok})
+    seed_pages(site, storage, rid)
+    r.start_run(site["tenant"], rid)
+    q.drain()
+    r.request_build(site["tenant"], rid)
+    q.jobs.clear()                                     # the queue "loses" the build chain
+    assert state(site, rid)[0][0] == "generating"
+    assert r.resume(site["tenant"], rid) == "aivis_score"
+    q.drain()
+    assert state(site, rid)[0][0] == "ready_for_review"
+    finish_run(site, rid)

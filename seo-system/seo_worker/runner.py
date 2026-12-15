@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import time
 import traceback
+import uuid
 from typing import Protocol
 
 from psycopg.types.json import Jsonb
@@ -79,10 +80,8 @@ class Runner:
                       " error_detail = null where run_id = %s and key = any(%s)",
                       (run_id, GENERATING))
             c.commit()
-            n = c.execute("select count(*) from run_stages where run_id = %s and key = 'build'"
-                          " and status = 'pending'", (run_id,)).fetchone()[0]
         self.queue.enqueue("run_stage", str(tenant_id), str(run_id), "aivis_score",
-                           job_id=f"{run_id}:aivis_score:build{int(time.time())}:{n}")
+                           job_id=f"{run_id}:aivis_score:build:{uuid.uuid4().hex}")
 
     def retry_stage(self, tenant_id, run_id, key: str) -> None:
         """Screen 5's retry button (D-021): only while the run is failed."""
@@ -93,7 +92,23 @@ class Runner:
                       " error_detail = null where run_id = %s and key = %s", (run_id, key))
             c.commit()
         self.queue.enqueue("run_stage", str(tenant_id), str(run_id), key,
-                           job_id=f"{run_id}:{key}:retry{int(time.time())}")
+                           job_id=f"{run_id}:{key}:retry:{uuid.uuid4().hex}")
+
+    def resume(self, tenant_id, run_id) -> str | None:
+        """Re-enqueue the first unfinished stage of an active run whose job was lost
+        (worker crash, Redis flush). Safe to call any time: run_stage skips done stages."""
+        with self.conn(tenant_id) as c:
+            status = c.execute("select status from runs where id = %s", (run_id,)).fetchone()[0]
+            order = {"measuring": MEASURING, "generating": GENERATING}.get(status)
+            if not order:
+                return None
+            done = dict(c.execute("select key, status from run_stages where run_id = %s",
+                                  (run_id,)).fetchall())
+        nxt = next((k for k in order if done.get(k) in ("pending", "running")), None)
+        if nxt:
+            self.queue.enqueue("run_stage", str(tenant_id), str(run_id), nxt,
+                               job_id=f"{run_id}:{nxt}:resume:{uuid.uuid4().hex}")
+        return nxt
 
     def run_stage(self, tenant_id, run_id, key: str) -> None:
         with self.conn(tenant_id) as c:
@@ -158,15 +173,23 @@ class Runner:
                 pass                                    # canceled meanwhile
         c.commit()
         if retry:
+            # The failed attempt's start time is unique per attempt across rebuild cycles,
+            # and identical if this same failure is processed twice -> dedup holds.
+            started = c.execute("select extract(epoch from started_at) from run_stages where"
+                                " run_id = %s and key = %s", (run["id"], key)).fetchone()[0]
             self.queue.enqueue("run_stage", str(run["tenant_id"]), str(run["id"]), key,
                                defer_s=backoff[attempt - 1],
-                               job_id=f"{run['id']}:{key}:{attempt + 1}")
+                               job_id=f"{run['id']}:{key}:{attempt + 1}:{started}")
 
     def _advance(self, c, run, key) -> None:
         nxt = NEXT[key]
         rid, tid = str(run["id"]), str(run["tenant_id"])
         if nxt:
-            self.queue.enqueue("run_stage", tid, rid, nxt, job_id=f"{rid}:{nxt}:1:{key}")
+            # Keyed on when `key` finished: a replayed completion re-enqueues the same id
+            # (dropped as a duplicate), while a rebuild cycle gets a fresh one.
+            fin = c.execute("select extract(epoch from finished_at) from run_stages where"
+                            " run_id = %s and key = %s", (rid, key)).fetchone()[0]
+            self.queue.enqueue("run_stage", tid, rid, nxt, job_id=f"{rid}:{nxt}:after:{key}:{fin}")
             return
         try:
             if key == "render":

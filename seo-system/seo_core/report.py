@@ -69,7 +69,7 @@ def build_report(template: str, numbers: Iterable[Mapping], *, context: Mapping 
 
     def num(key: str) -> Markup:
         r = rows[key]
-        return Markup('<span class="num" data-key="{}">{}</span>').format(key, format_value(r, digits))
+        return Markup('<span class="num" data-key="{}" dir="ltr">{}</span>').format(key, format_value(r, digits))
 
     def ev(value) -> Markup:
         return Markup('<bdi class="ev" dir="auto">{}</bdi>').format(escape(value))

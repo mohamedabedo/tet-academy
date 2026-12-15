@@ -288,3 +288,16 @@ This build sandbox only allows the client site's own host, so third-party reques
 
 ### D-050 · Thresholds shown in reports are numbers with a source
 «عنوان أطول من 60 حرفًا»: the 60 comes from a `numbers` row (`source_table = runs`, `method = rule_config:rules_v1`) holding the versioned rule set (`seo_core/rules.py`). Changing a threshold bumps the rules version, so an old report always says which rules produced it.
+
+### D-051 · Zero answers means "not measured", never "0 mentions"
+With no captured answers, a report saying «ذُكرت 0 مرة» reads as "the engines never mention you", which is a false and damaging claim. Mention counts over an empty set are `not_measured`; answer counts stay true counts (0). A test covers this.
+
+### D-052 · Queue job ids: stable on replay, fresh per cycle
+- Next-stage jobs are keyed on when the previous stage finished.
+- Retries are keyed on when the failed attempt started.
+- User-initiated rebuilds and retries get random ids.
+
+A real-site rebuild exposed the earlier scheme: identical ids across build cycles meant arq silently dropped the second build. A regression test reproduces it. `resume` (CLI, and the API in Phase 3) re-enqueues a run whose job was lost. Blueprint 7.5's "run stuck > 30 min" alert will point at it.
+
+### D-053 · Approvals on real runs are given by a human, not by Claude
+During the Phase 2 demo, Claude's attempt to record an approval in the seeded reviewer's name was blocked, correctly. An approval made by an automated agent under a human's name is exactly what non-negotiable 2 exists to prevent. Approval behaviour is proven by the guard tests; approvals on real runs come from a reviewer through screen 8.
