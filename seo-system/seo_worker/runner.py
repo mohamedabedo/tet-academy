@@ -1,0 +1,207 @@
+"""Stage execution, retries, and run lifecycle.
+
+* POST /v1/runs creates runs + run_stages(pending) and enqueues `start_run`;
+  no work happens inside the HTTP request (blueprint 3.5).
+* Each stage runs as its own job. Job ids are deterministic
+  (`<run>:<stage>:<attempt>`), so the queue never holds the same attempt twice.
+* 1 attempt + one retry per configured backoff (30s, 2m, 10m by default; D-020).
+  Deterministic errors (robots, protection, budget, unbound placeholders) are
+  not retried: retrying cannot change them.
+* Every run status change goes through seo_core.run_state.transition.
+"""
+from __future__ import annotations
+
+import time
+import traceback
+from typing import Protocol
+
+from psycopg.types.json import Jsonb
+
+from seo_app.db import connect
+from seo_core.run_state import IllegalTransition, transition
+from seo_worker.stages import STAGES, Ctx, StageError, load_run
+from seo_worker.storage import Storage
+
+ALL_STAGES = ["crawl", "catalog", "render", "aivis_score", "model_analysis", "build"]
+MEASURING = ["crawl", "catalog", "render"]
+GENERATING = ["aivis_score", "model_analysis", "build"]
+NEXT = {"crawl": "catalog", "catalog": "render", "render": None,
+        "aivis_score": "model_analysis", "model_analysis": "build", "build": None}
+# model_analysis belongs to the model gateway (Phase 4); until then it is skipped.
+NOT_YET_BUILT = {"model_analysis"}
+
+
+class Queue(Protocol):
+    def enqueue(self, fn: str, *args, defer_s: float = 0, job_id: str | None = None) -> None: ...
+
+
+# ------------------------------------------------------------------ run creation
+def create_run(conn, *, tenant_id, site_id, requested_by, question_set_id=None,
+               idempotency_key=None) -> str:
+    rid = conn.execute(
+        "insert into runs (tenant_id, site_id, requested_by, question_set_id, idempotency_key)"
+        " values (%s,%s,%s,%s,%s) returning id",
+        (tenant_id, site_id, requested_by, question_set_id, idempotency_key)).fetchone()[0]
+    with conn.cursor() as cur:
+        cur.executemany("insert into run_stages (tenant_id, run_id, key, status)"
+                        " values (%s,%s,%s,'pending')", [(tenant_id, rid, k) for k in ALL_STAGES])
+    conn.commit()
+    return str(rid)
+
+
+# ------------------------------------------------------------------ jobs
+class Runner:
+    def __init__(self, settings, queue: Queue, storage: Storage | None = None,
+                 sleep=time.sleep):
+        self.settings = settings
+        self.queue = queue
+        self.storage = storage or Storage.from_settings(settings)
+        self.sleep = sleep
+
+    def conn(self, tenant_id):
+        return connect(self.settings.database_url, tenant_id=tenant_id, actor_type="system")
+
+    def start_run(self, tenant_id, run_id) -> None:
+        with self.conn(tenant_id) as c:
+            try:
+                transition(c, run_id, "measuring")
+            except IllegalTransition:
+                return                                  # already started or canceled
+            c.commit()
+        self.queue.enqueue("run_stage", str(tenant_id), str(run_id), "crawl",
+                           job_id=f"{run_id}:crawl:1")
+
+    def request_build(self, tenant_id, run_id) -> None:
+        """awaiting_evidence / ready_for_review / failed -> generating, then score + build."""
+        with self.conn(tenant_id) as c:
+            transition(c, run_id, "generating")         # raises IllegalTransition -> 409
+            c.execute("update run_stages set status = 'pending', attempt = 0, error_code = null,"
+                      " error_detail = null where run_id = %s and key = any(%s)",
+                      (run_id, GENERATING))
+            c.commit()
+            n = c.execute("select count(*) from run_stages where run_id = %s and key = 'build'"
+                          " and status = 'pending'", (run_id,)).fetchone()[0]
+        self.queue.enqueue("run_stage", str(tenant_id), str(run_id), "aivis_score",
+                           job_id=f"{run_id}:aivis_score:build{int(time.time())}:{n}")
+
+    def retry_stage(self, tenant_id, run_id, key: str) -> None:
+        """Screen 5's retry button (D-021): only while the run is failed."""
+        from seo_core.run_state import STAGE_PHASE
+        with self.conn(tenant_id) as c:
+            transition(c, run_id, STAGE_PHASE[key])
+            c.execute("update run_stages set status = 'pending', attempt = 0, error_code = null,"
+                      " error_detail = null where run_id = %s and key = %s", (run_id, key))
+            c.commit()
+        self.queue.enqueue("run_stage", str(tenant_id), str(run_id), key,
+                           job_id=f"{run_id}:{key}:retry{int(time.time())}")
+
+    def run_stage(self, tenant_id, run_id, key: str) -> None:
+        with self.conn(tenant_id) as c:
+            run = load_run(c, run_id)
+            if run["status"] in ("canceled", "delivered", "failed"):
+                c.execute("update run_stages set status = 'skipped' where run_id = %s and key = %s"
+                          " and status = 'pending'", (run_id, key))
+                c.commit()
+                return
+            stage = c.execute("select status, attempt from run_stages where run_id = %s and"
+                              " key = %s for update", (run_id, key)).fetchone()
+            if stage[0] in ("done", "skipped"):
+                c.commit()
+                return self._advance(c, run, key)
+            if key in NOT_YET_BUILT or (key == "aivis_score" and not run["question_set_id"]):
+                c.execute("update run_stages set status = 'skipped', finished_at = now()"
+                          " where run_id = %s and key = %s", (run_id, key))
+                c.commit()
+                return self._advance(c, run, key)
+
+            attempt = stage[1] + 1
+            c.execute("update run_stages set status = 'running', attempt = %s, started_at = now(),"
+                      " finished_at = null, error_code = null, error_detail = null"
+                      " where run_id = %s and key = %s", (attempt, run_id, key))
+            c.commit()
+            t0 = time.monotonic()
+            try:
+                metrics = STAGES[key](Ctx(c, self.storage, self.settings, run))
+            except Exception as e:      # noqa: BLE001 - every failure is recorded, then classified
+                c.rollback()
+                err = e if isinstance(e, StageError) else StageError(
+                    "stage_failed", f"{type(e).__name__}: {e}", retryable=True)
+                return self._failed(c, run, key, attempt, err, traceback.format_exc(limit=5))
+            metrics = {**(metrics or {}), "duration_s": round(time.monotonic() - t0, 1)}
+            c.execute("update run_stages set status = 'done', finished_at = now(), metrics = %s"
+                      " where run_id = %s and key = %s", (Jsonb(metrics), run_id, key))
+            c.execute("insert into audit_events (tenant_id, actor_type, entity, entity_id, action,"
+                      " detail) values (%s,'system','run_stages',%s,'stage.done',%s)",
+                      (tenant_id, f"{run_id}:{key}", Jsonb(metrics)))
+            c.commit()
+            self._advance(c, run, key)
+
+    # -------------------------------------------------------------- internals
+    def _failed(self, c, run, key, attempt, err: StageError, tb: str) -> None:
+        backoff = self.settings.backoff_s
+        retry = err.retryable and attempt <= len(backoff)
+        detail = {"message": err.detail[:2000], "attempt": attempt,
+                  "retry_in_s": backoff[attempt - 1] if retry else None, "trace": tb[-3000:]}
+        c.execute("update run_stages set status = %s, finished_at = now(), error_code = %s,"
+                  " error_detail = %s where run_id = %s and key = %s",
+                  ("pending" if retry else "failed", err.code, Jsonb(detail), run["id"], key))
+        c.execute("insert into audit_events (tenant_id, actor_type, entity, entity_id, action, detail)"
+                  " values (%s,'system','run_stages',%s,%s,%s)",
+                  (run["tenant_id"], f"{run['id']}:{key}",
+                   "stage.retry_scheduled" if retry else "stage.failed",
+                   Jsonb({"code": err.code, "attempt": attempt, "message": err.detail[:500]})))
+        if not retry:
+            try:
+                transition(c, run["id"], "failed", error_code=err.code,
+                           error_detail={"stage": key, "message": err.detail[:2000]})
+            except IllegalTransition:
+                pass                                    # canceled meanwhile
+        c.commit()
+        if retry:
+            self.queue.enqueue("run_stage", str(run["tenant_id"]), str(run["id"]), key,
+                               defer_s=backoff[attempt - 1],
+                               job_id=f"{run['id']}:{key}:{attempt + 1}")
+
+    def _advance(self, c, run, key) -> None:
+        nxt = NEXT[key]
+        rid, tid = str(run["id"]), str(run["tenant_id"])
+        if nxt:
+            self.queue.enqueue("run_stage", tid, rid, nxt, job_id=f"{rid}:{nxt}:1:{key}")
+            return
+        try:
+            if key == "render":
+                transition(c, rid, "awaiting_evidence")
+                c.execute("update run_stages set status = %s where run_id = %s and key ="
+                          " 'aivis_score' and status = 'pending'",
+                          ("awaiting_input" if run["question_set_id"] else "skipped", rid))
+            elif key == "build":
+                transition(c, rid, "ready_for_review")
+            c.commit()
+        except IllegalTransition:
+            c.rollback()
+
+
+# ------------------------------------------------------------------ queues
+class InlineQueue:
+    """Runs jobs in-process, in order, honouring defers by sleeping. For the CLI
+    demo and tests; production uses ArqQueue. Same Runner either way."""
+
+    def __init__(self, sleep=time.sleep):
+        self.jobs: list[tuple] = []
+        self.seen: set[str] = set()
+        self.sleep = sleep
+        self.runner: Runner | None = None
+
+    def enqueue(self, fn, *args, defer_s=0, job_id=None):
+        if job_id and job_id in self.seen:
+            return
+        if job_id:
+            self.seen.add(job_id)
+        self.jobs.append((fn, args, defer_s))
+
+    def drain(self):
+        while self.jobs:
+            fn, args, defer = self.jobs.pop(0)
+            if defer:
+                self.sleep(defer)
+            getattr(self.runner, fn)(*args)

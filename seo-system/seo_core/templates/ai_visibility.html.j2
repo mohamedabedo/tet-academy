@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>الظهور في محركات الذكاء الاصطناعي — {{ ev(client_name) }}</title>
+<style>
+  body { font-family: "IBM Plex Sans Arabic", "Noto Sans Arabic", "Segoe UI", Tahoma, sans-serif; color: #1d1b26; background: #faf9fc; margin: 0; line-height: 1.75; }
+  main { max-width: 980px; margin: 0 auto; padding: 40px 28px 80px; }
+  header { border-bottom: 3px solid #4b2e83; padding-bottom: 18px; margin-bottom: 28px; }
+  h1 { font-size: 28px; margin: 0 0 6px; } h2 { font-size: 21px; margin: 32px 0 12px; }
+  .meta, .note { color: #5b5872; font-size: 14px; }
+  .note { background: #fff; border-inline-start: 4px solid #4b2e83; padding: 12px 16px; border-radius: 8px; }
+  .tag { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 10px; border: 1px solid #067647; color: #067647; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e4e1ee; font-size: 14px; }
+  th, td { text-align: start; padding: 10px 12px; border-bottom: 1px solid #e4e1ee; } th { background: #f3f1f8; }
+  td.n { font-weight: 600; white-space: nowrap; } .ev { color: #5b5872; }
+</style>
+</head>
+<body><main>
+<header>
+  <h1>الظهور في إجابات محركات الذكاء الاصطناعي</h1>
+  <div class="meta">العميل: {{ ev(client_name) }} · تاريخ القياس: {{num:run_date}}</div>
+</header>
+
+<p class="note">طرحنا أسئلة حقيقية يسألها المشترون على محركات الذكاء الاصطناعي، والتقطنا الإجابات كما ظهرت، ثم فحصناها آليًا بحثًا عن اسم العلامة ونطاقها.
+النتيجة «ذُكرت في كذا من كذا إجابة»، وليست ترتيبًا: الإجابات تتغير من مرة لأخرى، فهذه لقطة وليست حكمًا نهائيًا.</p>
+
+<h2>التغطية <span class="tag">مقاس</span></h2>
+<table>
+  <tr><th>البند</th><th>العدد</th></tr>
+  <tr><td>الأسئلة</td><td class="n">{{num:aivis_questions}}</td></tr>
+  <tr><td>المحركات</td><td class="n">{{num:aivis_engines}}</td></tr>
+  <tr><td>إجابات تم التقاطها من أصل المطلوب</td><td class="n">{{num:aivis_captured}} / {{num:aivis_expected}}</td></tr>
+</table>
+
+<h2>هل يرشّحك المحرك لمن لا يعرفك؟ <span class="tag">مقاس</span></h2>
+<p>أسئلة لا تذكر اسم العلامة (أفضل متجر، من أين أشتري، كيف أختار). هذا هو المقياس الحقيقي للظهور.</p>
+<table>
+  <tr><th>المحرك</th><th>ذُكرت العلامة في</th><th>من أصل</th></tr>
+  <tr><td>ChatGPT</td><td class="n">{{num:aivis_nonbrand_mentions_chatgpt}}</td><td class="n">{{num:aivis_nonbrand_answers_chatgpt}}</td></tr>
+  <tr><td>Gemini</td><td class="n">{{num:aivis_nonbrand_mentions_gemini}}</td><td class="n">{{num:aivis_nonbrand_answers_gemini}}</td></tr>
+  <tr><td>Google AI Overviews</td><td class="n">{{num:aivis_nonbrand_mentions_google_ai_overview}}</td><td class="n">{{num:aivis_nonbrand_answers_google_ai_overview}}</td></tr>
+  <tr><td><strong>الإجمالي</strong></td><td class="n">{{num:aivis_nonbrand_mentions}}</td><td class="n">{{num:aivis_nonbrand_answers}}</td></tr>
+</table>
+
+<h2>ماذا يقول المحرك عنك حين يُسأل باسمك؟ <span class="tag">مقاس</span></h2>
+<table>
+  <tr><th>البند</th><th>العدد</th></tr>
+  <tr><td>إجابات عن أسئلة تذكر العلامة</td><td class="n">{{num:aivis_brand_answers}}</td></tr>
+  <tr><td>منها ذكرت العلامة فعلًا</td><td class="n">{{num:aivis_brand_mentions}}</td></tr>
+  <tr><td>إجابات استشهدت بنطاق موقعك</td><td class="n">{{num:aivis_cited_domain}}</td></tr>
+</table>
+
+{% if competitors %}
+<h2>النطاقات التي استشهدت بها الإجابات <span class="tag">مقاس</span></h2>
+<table><tr><th>النطاق</th></tr>
+{% for d in competitors %}<tr><td>{{ ev(d) }}</td></tr>{% endfor %}</table>
+{% endif %}
+</main></body>
+</html>

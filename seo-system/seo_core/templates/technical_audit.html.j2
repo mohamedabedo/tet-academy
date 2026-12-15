@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>التدقيق التقني — {{ ev(client_name) }}</title>
+<style>
+  :root { --ink:#1d1b26; --muted:#5b5872; --line:#e4e1ee; --brand:#4b2e83; --bad:#b42318; --ok:#067647; --warn:#b54708; --bg:#faf9fc; }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans Arabic", "Noto Sans Arabic", "Segoe UI", Tahoma, sans-serif; color: var(--ink); background: var(--bg); margin: 0; line-height: 1.75; }
+  main { max-width: 980px; margin: 0 auto; padding: 40px 28px 80px; }
+  header { border-bottom: 3px solid var(--brand); padding-bottom: 18px; margin-bottom: 28px; }
+  h1 { font-size: 28px; margin: 0 0 6px; } h2 { font-size: 21px; margin: 36px 0 12px; display: flex; gap: 10px; align-items: center; }
+  .meta { color: var(--muted); font-size: 14px; }
+  .tag { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 10px; border: 1px solid; }
+  .tag.measured { color: var(--ok); border-color: var(--ok); }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0; }
+  .kpi { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .kpi .v { font-size: 26px; font-weight: 700; } .kpi .l { color: var(--muted); font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 14px; }
+  th, td { text-align: start; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f3f1f8; font-weight: 600; }
+  td.n { white-space: nowrap; font-weight: 600; }
+  .ev { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; color: var(--muted); word-break: break-all; }
+  .sev-high { color: var(--bad); font-weight: 700; } .sev-med { color: var(--warn); font-weight: 700; }
+  .note { background: #fff; border-inline-start: 4px solid var(--brand); padding: 12px 16px; border-radius: 8px; color: var(--muted); font-size: 14px; }
+  footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+  @media print { body { background: #fff; } .kpi, table { break-inside: avoid; } }
+</style>
+</head>
+<body><main>
+
+<header>
+  <h1>التدقيق التقني لمحركات البحث</h1>
+  <div class="meta">العميل: {{ ev(client_name) }} · الموقع: {{ ev(site_url) }} · المنصة: {{ ev(platform) }} · تاريخ القياس: {{num:run_date}}</div>
+</header>
+
+<p class="note">كل رقم في هذا التقرير مأخوذ من قياس فعلي على الموقع ومربوط بمصدره (الجدول، الصف، وطريقة القياس). ما لم نستطع قياسه مكتوب «لم نقِس»، ولا نقدّره.</p>
+
+<h2>نطاق الفحص <span class="tag measured">مقاس</span></h2>
+<div class="kpis">
+  <div class="kpi"><div class="v">{{num:pages_crawled}}</div><div class="l">صفحة تم فحصها من أصل {{num:pages_planned}} مخطط لها</div></div>
+  <div class="kpi"><div class="v">{{num:pages_ok}}</div><div class="l">صفحة استجابت بنجاح</div></div>
+  <div class="kpi"><div class="v">{{num:pages_arabic}}</div><div class="l">صفحة باللغة العربية</div></div>
+  <div class="kpi"><div class="v">{{num:pages_blocked}}</div><div class="l">صفحة أوقفتنا عندها حماية الموقع</div></div>
+</div>
+<table>
+  <tr><th>البند</th><th>العدد</th></tr>
+  <tr><td>صفحات منتجات في العيّنة</td><td class="n">{{num:pages_product}}</td></tr>
+  <tr><td>صفحات تصنيفات في العيّنة</td><td class="n">{{num:pages_category}}</td></tr>
+  <tr><td>روابط استبعدناها احترامًا لملف robots.txt</td><td class="n">{{num:pages_robots_skipped}}</td></tr>
+  <tr><td>صفحات وصلنا إليها عبر تحويل (redirect)</td><td class="n">{{num:pages_redirected}}</td></tr>
+  <tr><td>صفحات غير موجودة أو مرفوضة (أخطاء من جهة الطلب)</td><td class="n">{{num:pages_4xx}}</td></tr>
+  <tr><td>صفحات فشل فيها خادم الموقع (أخطاء الخادم)</td><td class="n">{{num:pages_5xx}}</td></tr>
+  <tr><td>صفحات تعذّر جلبها</td><td class="n">{{num:pages_failed}}</td></tr>
+</table>
+
+<h2>قابلية الفهرسة <span class="tag measured">مقاس</span></h2>
+<table>
+  <tr><th>الفحص</th><th>عدد الصفحات</th></tr>
+  <tr><td>صفحات عليها noindex</td><td class="n">{{num:pages_noindex}}</td></tr>
+  <tr><td>صفحات بلا canonical</td><td class="n">{{num:canonical_missing}}</td></tr>
+  <tr><td>صفحات يشير canonical فيها إلى رابط آخر</td><td class="n">{{num:canonical_other}}</td></tr>
+  <tr><td>صفحات بلا وسم viewport (غير مهيأة للجوال)</td><td class="n">{{num:viewport_missing}}</td></tr>
+</table>
+{% if examples.canonical_other %}
+<p>أمثلة على canonical يشير لرابط آخر:</p>
+<table><tr><th>الصفحة</th><th>canonical</th></tr>
+{% for e in examples.canonical_other %}<tr><td>{{ ev(e.url) }}</td><td>{{ ev(e.canonical) }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<h2>العناوين والأوصاف <span class="tag measured">مقاس</span></h2>
+<table>
+  <tr><th>الفحص</th><th>عدد الصفحات</th></tr>
+  <tr><td>عنوان (title) مفقود</td><td class="n">{{num:title_missing}}</td></tr>
+  <tr><td>عنوان أطول من {{num:rule_title_max}} حرفًا (يُقطع في نتائج البحث)</td><td class="n">{{num:title_long}} ({{num:title_long_pct}})</td></tr>
+  <tr><td>عنوان أقصر من {{num:rule_title_min}} حرفًا</td><td class="n">{{num:title_short}}</td></tr>
+  <tr><td>وصف (meta description) مفقود</td><td class="n">{{num:desc_missing}}</td></tr>
+  <tr><td>وصف أطول من {{num:rule_desc_max}} حرفًا</td><td class="n">{{num:desc_long}}</td></tr>
+  <tr><td>وصف أقصر من {{num:rule_desc_min}} حرفًا</td><td class="n">{{num:desc_short}}</td></tr>
+  <tr><td>صفحات بلا H1</td><td class="n">{{num:h1_missing}}</td></tr>
+  <tr><td>صفحات فيها أكثر من H1</td><td class="n">{{num:h1_multiple}}</td></tr>
+</table>
+{% if examples.title_long %}
+<p>أمثلة على عناوين طويلة:</p>
+<table><tr><th>الصفحة</th><th>العنوان الحالي</th></tr>
+{% for e in examples.title_long %}<tr><td>{{ ev(e.url) }}</td><td>{{ ev(e.title) }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+{% if examples.h1_issue %}
+<p>أمثلة على صفحات H1 فيها غير سليم (مفقود أو مكرر):</p>
+<table><tr><th>الصفحة</th></tr>
+{% for e in examples.h1_issue %}<tr><td>{{ ev(e.url) }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<h2>البيانات المنظمة (Schema) <span class="tag measured">مقاس</span></h2>
+<table>
+  <tr><th>الفحص</th><th>العدد</th></tr>
+  <tr><td>صفحات منتجات بلا Product/ProductGroup schema</td><td class="n">{{num:product_schema_missing}}</td></tr>
+  <tr><td>منتجات بلا عرض سعر (offers) في الـ schema</td><td class="n">{{num:product_offers_missing}}</td></tr>
+  <tr><td>منتجات بلا تقييمات (aggregateRating) في الـ schema</td><td class="n">{{num:product_reviews_missing}}</td></tr>
+  <tr><td>صفحات فيها JSON-LD غير صالح</td><td class="n">{{num:jsonld_error_pages}}</td></tr>
+</table>
+
+<h2>اللغة والسوق العربي <span class="tag measured">مقاس</span></h2>
+<table>
+  <tr><th>الفحص</th><th>العدد</th></tr>
+  <tr><td>صفحات عليها روابط hreflang بين اللغات</td><td class="n">{{num:hreflang_pages}}</td></tr>
+  <tr><td>صفحات عربية اتجاهها ليس rtl</td><td class="n">{{num:arabic_dir_wrong}}</td></tr>
+  <tr><td>صفحات بلا تحديد لغة (lang)</td><td class="n">{{num:lang_missing}}</td></tr>
+</table>
+
+<h2>الصور <span class="tag measured">مقاس</span></h2>
+<table>
+  <tr><th>الفحص</th><th>القيمة</th></tr>
+  <tr><td>إجمالي الصور في الصفحات المفحوصة</td><td class="n">{{num:img_total}}</td></tr>
+  <tr><td>صور بلا نص بديل (alt)</td><td class="n">{{num:img_missing_alt}} ({{num:img_missing_alt_pct}})</td></tr>
+</table>
+
+<h2>السرعة وحجم الصفحات <span class="tag measured">مقاس</span></h2>
+<table>
+  <tr><th>المقياس</th><th>القيمة</th></tr>
+  <tr><td>زمن أول بايت (TTFB) — الوسيط</td><td class="n">{{num:ttfb_p50}} ms</td></tr>
+  <tr><td>زمن أول بايت (TTFB) — أبطأ عُشر الصفحات يبدأ من</td><td class="n">{{num:ttfb_p90}} ms</td></tr>
+  <tr><td>حجم HTML — الوسيط</td><td class="n">{{num:html_kb_p50}} KB</td></tr>
+  <tr><td>عدد الكلمات في HTML الخادم — الوسيط</td><td class="n">{{num:words_p50}}</td></tr>
+</table>
+<p class="note">زمن أول بايت مقاس من خادم الفحص وليس من جهاز زائر في مصر أو السعودية؛ يصلح للمقارنة بين صفحات الموقع وبين تشغيل وآخر.</p>
+
+<h2>المحتوى الذي يظهر بالجافاسكربت فقط <span class="tag measured">مقاس</span></h2>
+<table>
+  <tr><th>المقياس</th><th>القيمة</th></tr>
+  <tr><td>صفحات تم عرضها في متصفح حقيقي للمقارنة</td><td class="n">{{num:pages_rendered}}</td></tr>
+  <tr><td>صفحات يزيد نصها بوضوح بعد تشغيل الجافاسكربت</td><td class="n">{{num:render_words_gain_pages}}</td></tr>
+  <tr><td>صفحات تزيد روابطها الداخلية بوضوح بعد الجافاسكربت</td><td class="n">{{num:render_links_gain_pages}}</td></tr>
+  <tr><td>عدد طلبات الشبكة لكل صفحة — الوسيط</td><td class="n">{{num:render_requests_p50}}</td></tr>
+</table>
+
+<footer>
+  تقرير مبني آليًا من قياسات التشغيل، ومراجَع بشريًا قبل التسليم. قواعد الفحص: {{ ev(rules_version) }}.
+  لا يُطبَّق أي تعديل على الموقع تلقائيًا.
+</footer>
+</main></body>
+</html>

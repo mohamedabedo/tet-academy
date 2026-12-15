@@ -1,0 +1,9 @@
+{
+  "name": "seo-renderer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Playwright renderer for the render-gap stage",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "playwright": "1.63.0" }
+}

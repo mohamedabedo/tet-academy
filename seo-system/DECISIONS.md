@@ -253,3 +253,38 @@ The data model is complete in one migration; the API uses it in Phase 3.
 
 ### D-041 · Demo sites for Phase 2 and the v1 acceptance runs
 These will be 3 real public Arabic stores: one Salla, one Zid, one Shopify, mixing Saudi and Egyptian. Each is chosen only if its `robots.txt` allows our crawler. Crawls are polite (60 pages max, 0.6 s delay or the site's Crawl-delay). The sandbox's network currently blocks public sites, so access will be requested for exactly those 3 hosts at the start of Phase 2.
+
+---
+
+## J. Added in Phase 2
+
+### D-042 · Bilingual stores: the Arabic version is always sampled
+Arab-market stores are often English-first with an Arabic version declared by `hreflang` (sapfitwear.com: English at `/`, Arabic at `/ar`, and the sitemap lists English URLs only). An audit that never opens the Arabic pages misses the market.
+When the home page declares an `ar` alternate in a different language from its own, 30% of the crawl budget goes to the Arabic alternates of the pages already sampled. The rest is a stratified sample by page type: categories 30%, products 45%, blog 10%, static 10%, other 5%, plus the home page. It is never "the first 60 links".
+
+### D-043 · Product schema counts `ProductGroup`
+Shopify and many modern themes publish `ProductGroup` with `hasVariant` Products, Google's variant model. Offers are read from the first variant when the group has none. Without this, every Shopify product would wrongly be reported as missing product schema.
+
+### D-044 · Quoted evidence vs stated numbers in reports
+Reports list example URLs and page titles, and those often contain digits («Leggings 2-pack», `/products/2-in-1-shorts`).
+- `{{ ev(value) }}` renders a verbatim quote of a measured row inside `<bdi class="ev">`. It is exempt from the stray-number check because it is a quote, not a claim.
+- Every other number must be `{{num:key}}`.
+- A plain `{{ variable }}` carrying digits fails the build. A test covers this.
+
+### D-045 · Typed codes in templates are numbers too
+The build check caught «أخطاء 4xx / 5xx» in my own first template. Rather than exempting codes, the labels are written in plain Arabic («أخطاء من جهة الطلب» / «أخطاء الخادم»), which is clearer for the client anyway. The rule stays strict.
+
+### D-046 · The renderer is a Node service
+Playwright is first-class in Node, and the blueprint makes the renderer a separate service anyway (7.2), so its language is independent of the API's. It sums bytes with CDP `Network.loadingFinished` and records failed requests in `bytes_note`.
+
+### D-047 · Brand terms avoid generic words
+For SAP Fitwear the terms are «SAP Fitwear, sapfitwear, SAP Fit Wear, ساب فيت وير, ساب فيتوير», not «SAP». «SAP» alone matches every answer about the software company and would inflate the AI-visibility score. A test covers this. The UI (Phase 5) warns when a term is a single short common word.
+
+### D-048 · No fabricated AI-engine answers, ever, including in demos
+v1 capture is a human pasting real answers. Demo runs show the honest result («0 من 15 captured») until real answers are pasted; nobody writes answers on the engines' behalf.
+
+### D-049 · Sandbox note on render numbers (does not apply to production)
+This build sandbox only allows the client site's own host, so third-party requests (Shopify CDN, analytics, chat widgets) fail during render. The renderer reports them as `failed_requests=N` in `bytes_note`. The report's render rows remain valid for the page's own content. In production the renderer has normal egress.
+
+### D-050 · Thresholds shown in reports are numbers with a source
+«عنوان أطول من 60 حرفًا»: the 60 comes from a `numbers` row (`source_table = runs`, `method = rule_config:rules_v1`) holding the versioned rule set (`seo_core/rules.py`). Changing a threshold bumps the rules version, so an old report always says which rules produced it.
