@@ -229,3 +229,58 @@ def test_every_active_state_can_fail_or_be_canceled():
     for s in ("queued", "measuring", "awaiting_evidence", "generating"):
         assert run_state.allowed(s, "failed") and run_state.allowed(s, "canceled")
     assert run_state.IllegalTransition("a", "b").status == 409
+
+
+# ---------------------------------------------------- shared-host scoping (D-054)
+def test_in_scope_keeps_one_store_on_a_shared_host():
+    from seo_core.crawl import in_scope
+    base = "https://salla.sa/baytaltmar.com"
+    assert in_scope("https://salla.sa/baytaltmar.com", base)
+    assert in_scope("https://salla.sa/baytaltmar.com/x/p123", base)
+    assert not in_scope("https://salla.sa/other-store/x/p9", base)
+    assert not in_scope("https://salla.sa/baytaltmar.com-evil/p1", base)
+    assert in_scope("https://www.s.test/anything", "https://s.test/")
+
+
+def test_page_type_strips_store_prefix():
+    from seo_core.platform import page_type, stratified_sample
+    base = "https://salla.sa/baytaltmar.com/"
+    assert page_type("https://salla.sa/baytaltmar.com/", "salla", scope=base) == "home"
+    assert page_type("https://salla.sa/baytaltmar.com/تمر/p1234", "salla", scope=base) == "product"
+    assert page_type("https://salla.sa/baytaltmar.com/-/c55", "salla", scope=base) == "category"
+    picked = stratified_sample([base + "a/p1", base + "-/c2"], "salla", 5, base)
+    assert picked[0] == base
+
+
+def test_internal_links_on_shared_host_exclude_other_stores():
+    from seo_core.crawl import internal_links
+    html = ('<a href="/baytaltmar.com/a/p1">a</a><a href="/other/b/p2">b</a>'
+            '<a href="https://salla.sa/baytaltmar.com/-/c3">c</a>')
+    links = internal_links(html, "https://salla.sa/baytaltmar.com/")
+    assert links == ["https://salla.sa/baytaltmar.com/a/p1", "https://salla.sa/baytaltmar.com/-/c3"]
+
+
+def test_citation_on_shared_platform_host_needs_the_store_itself():
+    other = "جرّب https://other.zid.store/products/x أو salla.sa/other-shop"
+    assert not score_answer(other, ["أسطورة البن"], "qharft.zid.store")["brand_cited_domain"]
+    assert not score_answer(other, ["بيت التمر"], "salla.sa/baytaltmar.com")["brand_cited_domain"]
+    own = "متجرهم https://qharft.zid.store/products/abc و https://salla.sa/baytaltmar.com/تمور/c1"
+    assert score_answer(own, [], "qharft.zid.store")["brand_cited_domain"]
+    assert score_answer(own, [], "salla.sa/baytaltmar.com")["brand_cited_domain"]
+    assert score_answer("tamr.test/x", [], "www.tamr.test")["brand_cited_domain"]
+
+
+def test_home_with_and_without_slash_is_sampled_once():
+    from seo_core.platform import stratified_sample
+    home = "https://salla.sa/shop"
+    picked = stratified_sample([home + "/", home, home + "/x/p1"], "salla", 10, home)
+    assert picked == [home, home + "/x/p1"]
+
+
+def test_canonical_identity_ignores_percent_encoding_but_not_query():
+    from seo_core.catalog import same_url
+    enc = "https://qharft.zid.store/categories/1/%D8%B2%D8%B9%D9%81%D8%B1%D8%A7%D9%86"
+    assert same_url(enc, "https://qharft.zid.store/categories/1/زعفران")
+    assert same_url("https://S.test/a#x", "https://s.test/a")
+    assert not same_url("https://salla.sa/s/x/p1?lang=ar", "https://salla.sa/s/x/p1")
+    assert not same_url("https://s.test/a/", "https://s.test/a")

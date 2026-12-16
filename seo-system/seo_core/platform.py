@@ -21,7 +21,7 @@ _RULES = {
     "shopify": [("product", r"/products/[^/]+/?$"), ("category", r"/collections/[^/]+/?$"),
                 ("blog", r"/blogs/"), ("static", r"/pages/")],
     "salla": [("product", r"/p\d+/?$|/[^/]+/p\d+"), ("category", r"/c\d+/?$|/[^/]+/c\d+"),
-              ("blog", r"/blog"), ("static", r"/(page|pages)/")],
+              ("blog", r"/blog"), ("static", r"/(page|pages)/|/page-\d+/?$")],
     "zid": [("product", r"/products/"), ("category", r"/categories/"), ("blog", r"/blog"),
             ("static", r"/pages/")],
     "woocommerce": [("product", r"/product/"), ("category", r"/product-category/"),
@@ -42,8 +42,15 @@ def detect_platform(html: str) -> str:
     return "custom"
 
 
-def page_type(url: str, platform: str, jsonld_types: list[str] | None = None) -> str:
+def page_type(url: str, platform: str, jsonld_types: list[str] | None = None,
+              scope: str | None = None) -> str:
+    """`scope` is the site's base URL; a store under a path of a shared host
+    (salla.sa/<store>/) is classified on the path after that prefix."""
     path = urlparse(url).path or "/"
+    if scope:
+        prefix = (urlparse(scope).path or "/").rstrip("/")
+        if prefix and (path == prefix or path.startswith(prefix + "/")):
+            path = path[len(prefix):] or "/"
     # localized prefix such as /ar/ or /en-eg/
     bare = re.sub(r"^/[a-z]{2}(-[a-z]{2})?(?=/|$)", "", path, flags=re.I) or "/"
     if bare in ("", "/"):
@@ -63,9 +70,12 @@ def page_type(url: str, platform: str, jsonld_types: list[str] | None = None) ->
 
 def stratified_sample(urls: list[str], platform: str, budget: int, home: str) -> list[str]:
     """Pick up to `budget` URLs: the home page first, then each type's share."""
+    # "/store" and "/store/" are the same home page: never spend budget on both (D-054).
+    home_key = home.rstrip("/")
+    urls = [u for u in urls if u.rstrip("/") != home_key]
     pools: dict[str, list[str]] = {}
     for u in dict.fromkeys(urls):
-        pools.setdefault(page_type(u, platform), []).append(u)
+        pools.setdefault(page_type(u, platform, scope=home), []).append(u)
     chosen = [home]
     remaining = budget - 1
     quotas = {k: int(remaining * share) for k, share in SAMPLE_SHARE.items()}

@@ -24,9 +24,18 @@ def normalize_ar(text: str) -> str:
     return _SPACE.sub(" ", t).casefold().strip()
 
 
+# Platform hosts shared by many merchants (D-055): a mention of zid.store or
+# salla.sa is not a citation of one particular store, so the store's own
+# subdomain (and, on salla.sa, its path) must match.
+SHARED_PLATFORM_HOSTS = ("zid.store", "salla.sa", "salla.store", "myshopify.com")
+
+
 def registrable(host: str) -> str:
     host = host.lower().strip(".")
     host = host[4:] if host.startswith("www.") else host
+    for shared in SHARED_PLATFORM_HOSTS:
+        if host == shared or host.endswith("." + shared):
+            return host
     parts = host.split(".")
     # keep three labels for common two-part public suffixes (com.eg, com.sa, co.uk ...)
     if len(parts) >= 3 and parts[-2] in {"com", "co", "net", "org", "gov", "edu"} and len(parts[-1]) == 2:
@@ -43,16 +52,34 @@ def domains_in(text: str) -> list[str]:
     return sorted(set(out))
 
 
+def _split(url: str) -> tuple[str, str]:
+    p = urlparse(url if "://" in url else "http://" + url)
+    return registrable(p.hostname or ""), (p.path or "/").rstrip("/")
+
+
+def cites_brand(answer_text: str, brand_domain: str | None) -> bool:
+    """True when the answer links the brand's own site. For a store that lives
+    under a path of a shared host (salla.sa/<store>) the path must match too."""
+    if not brand_domain:
+        return False
+    host, prefix = _split(brand_domain)
+    if not host:
+        return False
+    for m in _URL.findall(answer_text or ""):
+        h, path = _split(m)
+        if h == host and (not prefix or path == prefix or path.startswith(prefix + "/")):
+            return True
+    return False
+
+
 def score_answer(answer_text: str, brand_terms: list[str], brand_domain: str | None) -> dict:
     norm = normalize_ar(answer_text)
     matched = [t for t in brand_terms if t and normalize_ar(t) in norm]
     seen = domains_in(answer_text)
-    brand_reg = registrable(urlparse(brand_domain if "://" in (brand_domain or "") else
-                                     "http://" + (brand_domain or "")).hostname or "") if brand_domain else None
     return {
         "brand_mentioned": bool(matched),
         "brand_terms_matched": matched,
-        "brand_cited_domain": bool(brand_reg and brand_reg in seen),
+        "brand_cited_domain": cites_brand(answer_text, brand_domain),
         "domains_seen": seen,
         "answer_words": len((answer_text or "").split()),
         "scored_by": SCORER,

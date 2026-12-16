@@ -98,6 +98,25 @@ def same_site(a: str, b: str) -> bool:
     return _host(a) == _host(b)
 
 
+def scope_prefix(base_url: str) -> str:
+    """Path prefix a site lives under. "/" for a site that owns its host; "/store-slug/"
+    for a store hosted under a path of a shared host (salla.sa/<store>, D-054)."""
+    path = urlparse(base_url).path or "/"
+    return path if path.endswith("/") else path + "/"
+
+
+def in_scope(url: str, base_url: str) -> bool:
+    """Same host and inside the site's path prefix, so a crawl of one store on a
+    shared host never wanders into another merchant's store."""
+    if not same_site(url, base_url):
+        return False
+    prefix = scope_prefix(base_url)
+    if prefix == "/":
+        return True
+    path = urlparse(url).path or "/"
+    return path == prefix.rstrip("/") or path.startswith(prefix)
+
+
 def clean_url(url: str) -> str:
     return urldefrag(url)[0]
 
@@ -187,7 +206,10 @@ class Crawler:
 
     # ----------------------------------------------------------- discovery
     def sitemap_urls(self, robots: Robots, base_url: str) -> list[str]:
-        queue = list(robots.sitemaps) or [urljoin(_origin(base_url) + "/", "/sitemap.xml")]
+        # A store on a shared host only reads sitemaps under its own path (D-054).
+        listed = (list(robots.sitemaps) if scope_prefix(base_url) == "/"
+                  else [u for u in robots.sitemaps if in_scope(u, base_url)])
+        queue = listed or [urljoin(base_url, "sitemap.xml")]   # base_url ends with "/"
         seen, urls = set(), []
         while queue and len(seen) < MAX_SITEMAP_FILES and len(urls) < MAX_SITEMAP_URLS:
             sm = queue.pop(0)
@@ -214,7 +236,7 @@ class Crawler:
             if root.tag.endswith("sitemapindex"):
                 queue += locs
             else:
-                urls += [clean_url(u) for u in locs if same_site(u, base_url)]
+                urls += [clean_url(u) for u in locs if in_scope(u, base_url)]
             self.sleep(0.2)
         return list(dict.fromkeys(urls))
 
@@ -281,7 +303,11 @@ def plan_crawl(crawler: Crawler, base_url: str, max_pages: int,
         raise BotProtection(base_url, home.status)
     if home.error or home.status is None or home.status >= 500:
         raise SiteUnreachable(home.error or f"home page returned {home.status}")
-    canonical = _origin(home.final_url or base_url) + "/"
+    final = home.final_url or base_url
+    prefix = scope_prefix(base_url)
+    if prefix != "/" and not in_scope(final, _origin(final) + prefix):
+        prefix = "/"                       # moved off the shared host to its own domain
+    canonical = _origin(final) + prefix
     if _origin(canonical) != _origin(base_url):        # e.g. www -> apex
         robots = crawler.fetch_robots(canonical)
     platform = detect_platform(home.html)
@@ -293,7 +319,8 @@ def plan_crawl(crawler: Crawler, base_url: str, max_pages: int,
     # versions (hreflang alternates) of the pages we sample (D-042).
     alt = alt_language(home.html, alt_langs)
     alt_budget = int(max_pages * ALT_LANG_SHARE) if alt else 0
-    urls = stratified_sample(allowed, platform, max_pages - alt_budget, canonical)
+    home_url = clean_url(home.final_url or base_url)   # first URL = the page already fetched
+    urls = stratified_sample(allowed, platform, max_pages - alt_budget, home_url)
     return CrawlPlan(base_url, canonical, platform, robots, urls,
                      len(candidates) - len(allowed), home, alt, alt_budget)
 
@@ -305,7 +332,7 @@ def internal_links(html: str, base: str) -> list[str]:
     out = []
     for href in _HREF.findall(html):
         u = clean_url(urljoin(base, href.strip()))
-        if u.startswith("http") and same_site(u, base):
+        if u.startswith("http") and in_scope(u, base):
             out.append(u)
     return list(dict.fromkeys(out))
 
@@ -329,7 +356,7 @@ def crawl(crawler: Crawler, plan: CrawlPlan, delay_s: float) -> Iterator[FetchRe
             return
         if plan.alt_lang and res.status == 200:
             alt = hreflang_alternates(res.html, res.final_url or url).get(plan.alt_lang)
-            if alt and same_site(alt, url) and plan.robots.allowed(alt):
+            if alt and in_scope(alt, plan.canonical_base) and plan.robots.allowed(alt):
                 alternates.append(alt)
     for url in [u for u in dict.fromkeys(alternates) if u not in done][: plan.alt_budget]:
         crawler.sleep(delay)

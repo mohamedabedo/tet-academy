@@ -145,7 +145,8 @@ def stage_catalog(ctx: Ctx) -> dict:
     flagged = 0
     for page_id, url, final_url, ref, headers in rows:
         html = ctx.storage.get(ref).decode("utf-8", errors="replace")
-        page, facts = catalog_page(url, final_url, json.loads(headers or "{}"), html, platform)
+        page, facts = catalog_page(url, final_url, json.loads(headers or "{}"), html, platform,
+                                   scope=run["base_url"])
         conn.execute(
             "update pages set page_type=%(page_type)s, lang=%(lang)s, dir=%(dir)s,"
             " title=%(title)s, title_len=%(title_len)s, meta_description=%(meta_description)s,"

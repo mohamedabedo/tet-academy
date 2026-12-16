@@ -301,3 +301,24 @@ A real-site rebuild exposed the earlier scheme: identical ids across build cycle
 
 ### D-053 · Approvals on real runs are given by a human, not by Claude
 During the Phase 2 demo, Claude's attempt to record an approval in the seeded reviewer's name was blocked, correctly. An approval made by an automated agent under a human's name is exactly what non-negotiable 2 exists to prevent. Approval behaviour is proven by the guard tests; approvals on real runs come from a reviewer through screen 8.
+
+### D-054 · A store under a path of a shared host is crawled inside that path only
+Small Salla stores live at `salla.sa/<store>` and not on their own domain (example: `salla.sa/baytaltmar.com`). Scoping by host alone would mean "audit every Salla merchant". The site's base URL path is therefore its scope:
+- Sitemaps, internal links and hreflang alternates outside the path are ignored.
+- Page types are classified on the path after the store prefix.
+- `/store` and `/store/` count as one home page.
+
+A Zid store on `<name>.zid.store` owns its host, so nothing changes for it. If the home page redirects to the store's own domain, scope resets to that whole domain.
+
+### D-055 · A citation on a platform host must name the store itself
+`registrable()` collapses hosts to their registrable domain. On `zid.store` and `salla.sa` that domain belongs to thousands of merchants: an AI answer linking any other Zid store would have counted as "cites your site". For the shared platform hosts the full host is kept, and for path-hosted stores the path must match too. Tests cover both platforms.
+
+### D-056 · Canonical identity ignores percent-encoding, not the query
+The first Salla/Zid runs reported "canonical points elsewhere" on 45/45 and 57/60 pages. Zid's canonical is the same URL written with Arabic letters instead of `%D8..` escapes. That was our false positive, caught in review before anything went to a client. Canonical comparison now decodes percent-escapes and ignores host case. Path, trailing slash and query still count. Salla's canonical adds `?lang=ar` while internal links omit it, which is a real (minor) finding, and it is still reported.
+
+### D-057 · Second real-site pair: one Salla store, one Zid store (Saudi market)
+Picked from public search results, each with platform markers verified in the HTML and robots.txt checked:
+- **Salla:** «بيت التمر والقهوة», `https://salla.sa/baytaltmar.com` (dates, coffee, nuts). salla.sa/robots.txt is 404, which means everything is allowed.
+- **Zid:** «محامص أسطورة البن العربي», `https://qharft.zid.store/` (coffee roaster, spices, saffron). robots.txt allows `/` and disallows cart, api and search.
+
+salla.com (the corporate site) served a Cloudflare challenge. It was left alone, not bypassed. The sandbox network was widened only to the stores, their platform CDNs and Salla's storefront API, so render numbers reflect the stores' real content. Analytics and widgets still fail, and the count is recorded per page (D-049).

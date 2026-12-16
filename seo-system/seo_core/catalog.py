@@ -10,11 +10,11 @@ from __future__ import annotations
 import json
 import re
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from selectolax.lexbor import LexborHTMLParser
 
-from seo_core.crawl import clean_url, same_site
+from seo_core.crawl import clean_url, in_scope, same_site
 from seo_core.platform import page_type
 
 _ARABIC = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿ]")
@@ -44,7 +44,19 @@ def text_stats(text: str) -> tuple[int, Decimal | None]:
     return words, share.quantize(Decimal("0.001"))
 
 
-def link_counts(tree: LexborHTMLParser, page_url: str) -> tuple[int, int, list[str]]:
+def same_url(a: str, b: str) -> bool:
+    """URL identity for canonical checks (D-056): percent-encoding and host case
+    do not matter (an Arabic slug and its %D8.. form are one URL); scheme, path,
+    trailing slash and query do (``?lang=ar`` is a different URL)."""
+    def norm(u: str) -> tuple:
+        p = urlparse(clean_url(u))
+        return (p.scheme.lower(), (p.hostname or "").lower(), p.port,
+                unquote(p.path or "/"), unquote(p.query))
+    return norm(a) == norm(b)
+
+
+def link_counts(tree: LexborHTMLParser, page_url: str,
+                scope: str | None = None) -> tuple[int, int, list[str]]:
     internal, external, targets = 0, 0, []
     for a in tree.css("a[href]"):
         href = _attr(a, "href")
@@ -53,7 +65,7 @@ def link_counts(tree: LexborHTMLParser, page_url: str) -> tuple[int, int, list[s
         u = clean_url(urljoin(page_url, href))
         if not u.startswith("http"):
             continue
-        if same_site(u, page_url):
+        if in_scope(u, scope) if scope else same_site(u, page_url):
             internal += 1
             targets.append(u)
         else:
@@ -97,7 +109,9 @@ def _num(v):
 
 
 def catalog_page(url: str, final_url: str | None, headers: dict[str, str], html: str,
-                 platform: str) -> tuple[dict, list[dict]]:
+                 platform: str, scope: str | None = None) -> tuple[dict, list[dict]]:
+    """`scope` is the site's base URL (D-054): links and page type are judged
+    against the store's own path on a shared host."""
     page_url = final_url or url
     tree = LexborHTMLParser(html)
     facts: list[dict] = []
@@ -156,7 +170,7 @@ def catalog_page(url: str, final_url: str | None, headers: dict[str, str], html:
     has_spa_root = any((n := tree.css_first(sel)) is not None and not n.text(strip=True)
                        for sel in _SPA_ROOTS)
     has_nav = tree.css_first("nav") is not None
-    internal, external, _ = link_counts(tree, page_url)
+    internal, external, _ = link_counts(tree, page_url, scope)
     text = visible_text(tree)                      # destructive: after all selectors
     words, arabic_share = text_stats(text)
     if has_spa_root:
@@ -165,14 +179,14 @@ def catalog_page(url: str, final_url: str | None, headers: dict[str, str], html:
         fact("render.no_nav", num=Decimal(1), method="css_selector")
 
     page = {
-        "page_type": page_type(page_url, platform, types),
+        "page_type": page_type(page_url, platform, types, scope=scope),
         "lang": _attr(html_el, "lang") or None,
         "dir": _attr(html_el, "dir") or None,
         "title": title, "title_len": len(title) if title is not None else None,
         "meta_description": desc, "desc_len": len(desc) if desc is not None else None,
         "h1_count": len(tree.css("h1")), "h2_count": len(tree.css("h2")),
         "canonical": canonical,
-        "canonical_self": (canonical == clean_url(page_url)) if canonical else None,
+        "canonical_self": same_url(canonical, page_url) if canonical else None,
         "meta_robots": meta_robots or (x_robots or None), "noindex": noindex,
         "viewport": tree.css_first('meta[name="viewport" i]') is not None,
         "jsonld_types": types, "jsonld_error": jsonld_error,
