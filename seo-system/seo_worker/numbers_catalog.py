@@ -113,7 +113,11 @@ RULES: list[NumberDef] = [
     for name, value in rules.published().items()
 ]
 
-_A = "from ai_answers a where a.run_id = %(run)s"
+# Only the latest capture per (question, engine) counts: a corrected re-paste
+# replaces the earlier one instead of being counted twice (D-059).
+LATEST_ANSWERS = ("select distinct on (question_id, engine) * from ai_answers where run_id = %(run)s"
+                  " order by question_id, engine, captured_at desc, created_at desc")
+_A = f"from ({LATEST_ANSWERS}) a where true"
 _BRAND = ("(select (q->>'is_brand')::boolean from runs r join question_sets s on s.id ="
           " r.question_set_id, jsonb_array_elements(s.questions) q where r.id = a.run_id"
           " and q->>'question_id' = a.question_id)")

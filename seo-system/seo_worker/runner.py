@@ -38,7 +38,7 @@ class Queue(Protocol):
 
 # ------------------------------------------------------------------ run creation
 def create_run(conn, *, tenant_id, site_id, requested_by, question_set_id=None,
-               idempotency_key=None) -> str:
+               idempotency_key=None, commit: bool = True) -> str:
     rid = conn.execute(
         "insert into runs (tenant_id, site_id, requested_by, question_set_id, idempotency_key)"
         " values (%s,%s,%s,%s,%s) returning id",
@@ -46,8 +46,44 @@ def create_run(conn, *, tenant_id, site_id, requested_by, question_set_id=None,
     with conn.cursor() as cur:
         cur.executemany("insert into run_stages (tenant_id, run_id, key, status)"
                         " values (%s,%s,%s,'pending')", [(tenant_id, rid, k) for k in ALL_STAGES])
-    conn.commit()
+    if commit:
+        conn.commit()
     return str(rid)
+
+
+# ------------------------------------------------------------------ state changes
+# Split from enqueueing so the API can make the change inside its own request
+# transaction (actor = the user) and enqueue only after it commits (blueprint 3.5).
+BUILD_KINDS = ("technical_audit", "ai_visibility")
+
+
+def prepare_build(conn, run_id, kinds: list[str] | None = None) -> None:
+    transition(conn, run_id, "generating")
+    conn.execute("update run_stages set status = 'pending', attempt = 0, error_code = null,"
+                 " error_detail = null, metrics = null where run_id = %s and key = any(%s)",
+                 (run_id, GENERATING))
+    if kinds:
+        # stage_build reads the request from here; run_stage replaces it with results.
+        conn.execute("update run_stages set metrics = %s where run_id = %s and key = 'build'",
+                     (Jsonb({"requested_kinds": list(kinds)}), run_id))
+
+
+def build_job(tenant_id, run_id) -> tuple[tuple, str]:
+    """(job args, job id). A fresh id per request: each build is a new cycle (D-052)."""
+    return (("run_stage", str(tenant_id), str(run_id), "aivis_score"),
+            f"{run_id}:aivis_score:build:{uuid.uuid4().hex}")
+
+
+def prepare_retry(conn, run_id, key: str) -> None:
+    from seo_core.run_state import STAGE_PHASE
+    transition(conn, run_id, STAGE_PHASE[key])
+    conn.execute("update run_stages set status = 'pending', attempt = 0, error_code = null,"
+                 " error_detail = null where run_id = %s and key = %s", (run_id, key))
+
+
+def retry_job(tenant_id, run_id, key: str) -> tuple[tuple, str]:
+    return (("run_stage", str(tenant_id), str(run_id), key),
+            f"{run_id}:{key}:retry:{uuid.uuid4().hex}")
 
 
 # ------------------------------------------------------------------ jobs
@@ -72,33 +108,31 @@ class Runner:
         self.queue.enqueue("run_stage", str(tenant_id), str(run_id), "crawl",
                            job_id=f"{run_id}:crawl:1")
 
-    def request_build(self, tenant_id, run_id) -> None:
+    def request_build(self, tenant_id, run_id, kinds: list[str] | None = None) -> None:
         """awaiting_evidence / ready_for_review / failed -> generating, then score + build."""
         with self.conn(tenant_id) as c:
-            transition(c, run_id, "generating")         # raises IllegalTransition -> 409
-            c.execute("update run_stages set status = 'pending', attempt = 0, error_code = null,"
-                      " error_detail = null where run_id = %s and key = any(%s)",
-                      (run_id, GENERATING))
+            prepare_build(c, run_id, kinds)             # raises IllegalTransition -> 409
             c.commit()
-        self.queue.enqueue("run_stage", str(tenant_id), str(run_id), "aivis_score",
-                           job_id=f"{run_id}:aivis_score:build:{uuid.uuid4().hex}")
+        args, job_id = build_job(tenant_id, run_id)
+        self.queue.enqueue(*args, job_id=job_id)
 
     def retry_stage(self, tenant_id, run_id, key: str) -> None:
         """Screen 5's retry button (D-021): only while the run is failed."""
-        from seo_core.run_state import STAGE_PHASE
         with self.conn(tenant_id) as c:
-            transition(c, run_id, STAGE_PHASE[key])
-            c.execute("update run_stages set status = 'pending', attempt = 0, error_code = null,"
-                      " error_detail = null where run_id = %s and key = %s", (run_id, key))
+            prepare_retry(c, run_id, key)
             c.commit()
-        self.queue.enqueue("run_stage", str(tenant_id), str(run_id), key,
-                           job_id=f"{run_id}:{key}:retry:{uuid.uuid4().hex}")
+        args, job_id = retry_job(tenant_id, run_id, key)
+        self.queue.enqueue(*args, job_id=job_id)
 
     def resume(self, tenant_id, run_id) -> str | None:
         """Re-enqueue the first unfinished stage of an active run whose job was lost
         (worker crash, Redis flush). Safe to call any time: run_stage skips done stages."""
         with self.conn(tenant_id) as c:
             status = c.execute("select status from runs where id = %s", (run_id,)).fetchone()[0]
+            if status == "queued":                      # the start job itself was lost
+                self.queue.enqueue("start_run", str(tenant_id), str(run_id),
+                                   job_id=f"{run_id}:start:resume:{uuid.uuid4().hex}")
+                return "start"
             order = {"measuring": MEASURING, "generating": GENERATING}.get(status)
             if not order:
                 return None

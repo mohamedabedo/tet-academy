@@ -284,3 +284,12 @@ def test_canonical_identity_ignores_percent_encoding_but_not_query():
     assert same_url("https://S.test/a#x", "https://s.test/a")
     assert not same_url("https://salla.sa/s/x/p1?lang=ar", "https://salla.sa/s/x/p1")
     assert not same_url("https://s.test/a/", "https://s.test/a")
+
+
+def test_default_questions_read_right_with_feminine_products():
+    for dialect in ("saudi", "egyptian", "msa"):
+        qs = default_questions(dialect=dialect, brand="أسطورة البن", category="محامص قهوة",
+                               product="قهوة سعودية", city="الرياض")
+        text = " ".join(q["question_text"] for q in qs)
+        assert "قهوة سعودية المناسب" not in text and "قهوة سعودية مناسب" not in text
+        assert all("{" not in q["question_text"] for q in qs)

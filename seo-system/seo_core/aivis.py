@@ -88,25 +88,27 @@ def score_answer(answer_text: str, brand_terms: list[str], brand_domain: str | N
 
 # --------------------------------------------------------------- default questions
 # 3 non-brand (does the engine recommend you to a stranger?) + 2 brand.
+# {product} and {category} can be masculine or feminine (تمر / قهوة), so no template
+# puts an adjective or verb that must agree with them (D-062).
 _TEMPLATES = {
     "saudi": [
         ("best_of", False, "وش أفضل متجر {category} في {city}؟"),
         ("where_to_buy", False, "وين أشتري {product} أونلاين في السعودية؟"),
-        ("how_to", False, "كيف أختار {product} المناسب لي؟"),
+        ("how_to", False, "وش لازم أعرف قبل ما أشتري {product}؟"),
         ("trust", True, "هل متجر {brand} موثوق؟"),
         ("shipping_returns", True, "كم مدة الشحن وسياسة الاسترجاع في {brand}؟"),
     ],
     "egyptian": [
         ("best_of", False, "إيه أحسن براند {category} في مصر؟"),
         ("where_to_buy", False, "أشتري {product} أونلاين منين في مصر؟"),
-        ("how_to", False, "أختار {product} مناسب ليا إزاي؟"),
+        ("how_to", False, "إيه اللي لازم أعرفه قبل ما أشتري {product}؟"),
         ("trust", True, "{brand} كويس ولا لأ؟ حد جربه؟"),
         ("shipping_returns", True, "الشحن والاسترجاع عند {brand} عامل إزاي؟"),
     ],
     "msa": [
         ("best_of", False, "ما أفضل متجر {category} في {city}؟"),
         ("where_to_buy", False, "من أين أشتري {product} عبر الإنترنت؟"),
-        ("how_to", False, "كيف أختار {product} المناسب؟"),
+        ("how_to", False, "ما الذي يجب معرفته قبل شراء {product}؟"),
         ("trust", True, "هل متجر {brand} موثوق؟"),
         ("shipping_returns", True, "ما سياسة الشحن والاسترجاع لدى {brand}؟"),
     ],

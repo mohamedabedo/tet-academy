@@ -35,18 +35,8 @@ def _runner(inline: bool) -> tuple[Runner, InlineQueue | None]:
         r = Runner(s, q)
         q.runner = r
         return r, q
-    import asyncio
-    from arq import create_pool
-    from arq.connections import RedisSettings
-
-    class _Q:
-        def enqueue(self, fn, *args, defer_s=0, job_id=None):
-            async def go():
-                pool = await create_pool(RedisSettings.from_dsn(s.redis_url))
-                await pool.enqueue_job(fn, *args, _job_id=job_id, _defer_by=defer_s or None)
-                await pool.aclose()
-            asyncio.run(go())
-    return Runner(s, _Q()), None
+    from seo_worker.queue import ArqClientQueue
+    return Runner(s, ArqClientQueue(s.redis_url)), None
 
 
 def _tenant_of(table: str, id_: str) -> str:

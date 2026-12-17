@@ -322,3 +322,45 @@ Picked from public search results, each with platform markers verified in the HT
 - **Zid:** «محامص أسطورة البن العربي», `https://qharft.zid.store/` (coffee roaster, spices, saffron). robots.txt allows `/` and disallows cart, api and search.
 
 salla.com (the corporate site) served a Cloudflare challenge. It was left alone, not bypassed. The sandbox network was widened only to the stores, their platform CDNs and Salla's storefront API, so render numbers reflect the stores' real content. Analytics and widgets still fail, and the count is recorded per page (D-049).
+
+---
+
+## I. Phase 3: API
+
+### D-058 · Error codes added by the API
+Beyond D-018's list:
+- **`invalid_request` (400):** malformed JSON, a missing field, a missing `Idempotency-Key`, or a bad value such as `decision` or `engine`. `detail` names the field.
+- **`answers_closed` (409):** an answer posted while the run is not waiting for evidence.
+- **`internal_error` (500):** never exposes the cause. The `trace_id` points to the server log.
+
+Every problem has `type = /errors/<code-with-dashes>`, an Arabic `title` written for the screen, and `detail` as an object (the blueprint's shape). Clients read `code`, never `title`.
+
+### D-059 · Only the latest answer per (question, engine) counts
+A corrected paste is a new `ai_answers` row (history is kept), but counts, mentions and the report use only the latest capture of each question on each engine. Without this, re-pasting would inflate «X من N». The numbers' `source_query` shows the rule.
+
+### D-060 · Token in the query string for the events stream only
+The browser's EventSource cannot send an `Authorization` header. `GET /v1/runs/{id}/events` therefore also accepts `?access_token=`. Every other path rejects it, and a test covers both sides. Tokens are short-lived (12 h, D-014).
+
+### D-061 · Only the latest version of an artefact can be decided
+Approving a superseded version returns `artefact_not_ready` (`superseded_by_newer_version`). Otherwise a reviewer could approve the old text after a rebuild, which non-negotiable 2 exists to prevent. The reviewer is the signed-in user: a `reviewer_user_id` in the body is ignored (D-015), and a test proves it.
+
+### D-062 · Default questions never inflect around the product name
+«كيف أختار قهوة سعودية المناسب لي؟» was wrong Arabic: the adjective agreed with a masculine product, but the product was feminine. Templates now avoid any word that must agree with `{product}` or `{category}`:
+- Saudi: «وش لازم أعرف قبل ما أشتري {product}؟»
+- Egyptian: «إيه اللي لازم أعرفه قبل ما أشتري {product}؟»
+- MSA: «ما الذي يجب معرفته قبل شراء {product}؟»
+
+Question sets already stored keep their text (history); new sets use the fixed templates.
+
+### D-063 · What the API does and does not do in v1
+- **Endpoints beyond blueprint 3:**
+  - `GET /v1/me`: who is signed in, and whether they can approve (screen 8).
+  - `GET /v1/clients`: screen 2's list, with each client's sites and last run.
+  - `POST /v1/runs/{id}/stages/{key}/retry` (D-021).
+  - `POST /v1/runs/{id}/resume` (D-052): re-enqueues a run whose queue job was lost. That includes a `queued` run whose start job failed to enqueue after the run was committed.
+- **`POST /v1/runs` accepts `{site_id}` or `{url, client_id}`.** A URL must be public http(s) with a hostname: no IPs, no localhost or internal names, no credentials. An existing site is reused, ignoring a trailing slash. A `reviewer_user_id` must be a reviewer; v1 records it in the `run.created` audit event (approvals still come from the signed-in reviewer).
+- **`POST /v1/runs/{id}/build` accepts `kinds`** (`technical_audit`, `ai_visibility`). The build stage now builds only the kinds asked for.
+- **Idempotency-Key is required on POSTs that create something:** runs, answers, build, approvals, deliver. Only 2xx responses are stored (seo_app/idempotency.py). Keys are per tenant.
+- **`POST /v1/runs/{id}/model-outputs` is not exposed yet.** It needs the model gateway (Phase 4).
+- **The artefact body is served with a strict Content-Security-Policy.** It quotes text from crawled sites, so nothing in it may load or run.
+- **Delivery links are presigned for 5 minutes (D-022).** A replayed deliver request returns the same, possibly expired, links. A fresh copy is always available from the body endpoint.

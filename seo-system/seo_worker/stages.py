@@ -322,13 +322,19 @@ def stage_build(ctx: Ctx) -> dict:
                         (run["site_id"],)).fetchone()[0]
     base_ctx = {"client_name": run["name_ar"], "site_url": run["base_url"], "platform": site,
                 "rules_version": rules.VERSION}
-    results = [build_artefact(
-        ctx, "technical_audit", (TEMPLATES / "technical_audit.html.j2").read_text(),
-        meta + nc.compute(conn, run["id"], nc.TECHNICAL + nc.RULES),
-        {**base_ctx, "examples": _examples(conn, run["id"])})]
-    if run["question_set_id"]:
-        texts = [r[0] for r in conn.execute("select answer_text from ai_answers where run_id = %s",
-                                            (run["id"],)).fetchall()]
+    # POST /v1/runs/{id}/build may ask for some kinds only; default is every kind.
+    req = conn.execute("select metrics->'requested_kinds' from run_stages where run_id = %s"
+                       " and key = 'build'", (run["id"],)).fetchone()
+    kinds = set(req[0]) if req and req[0] else {"technical_audit", "ai_visibility"}
+    results = []
+    if "technical_audit" in kinds:
+        results.append(build_artefact(
+            ctx, "technical_audit", (TEMPLATES / "technical_audit.html.j2").read_text(),
+            meta + nc.compute(conn, run["id"], nc.TECHNICAL + nc.RULES),
+            {**base_ctx, "examples": _examples(conn, run["id"])}))
+    if run["question_set_id"] and "ai_visibility" in kinds:
+        texts = [r[0] for r in conn.execute(
+            f"select answer_text from ({nc.LATEST_ANSWERS}) a", {"run": run["id"]}).fetchall()]
         competitors = sorted({d for t in texts for d in domains_in(t)})[:15]
         questions = conn.execute("select questions from question_sets where id = %s",
                                  (run["question_set_id"],)).fetchone()[0]
