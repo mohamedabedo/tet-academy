@@ -361,6 +361,90 @@ Question sets already stored keep their text (history); new sets use the fixed t
 - **`POST /v1/runs` accepts `{site_id}` or `{url, client_id}`.** A URL must be public http(s) with a hostname: no IPs, no localhost or internal names, no credentials. An existing site is reused, ignoring a trailing slash. A `reviewer_user_id` must be a reviewer; v1 records it in the `run.created` audit event (approvals still come from the signed-in reviewer).
 - **`POST /v1/runs/{id}/build` accepts `kinds`** (`technical_audit`, `ai_visibility`). The build stage now builds only the kinds asked for.
 - **Idempotency-Key is required on POSTs that create something:** runs, answers, build, approvals, deliver. Only 2xx responses are stored (seo_app/idempotency.py). Keys are per tenant.
-- **`POST /v1/runs/{id}/model-outputs` is not exposed yet.** It needs the model gateway (Phase 4).
+- **`POST /v1/runs/{id}/model-outputs`** arrived in Phase 4 (D-071).
 - **The artefact body is served with a strict Content-Security-Policy.** It quotes text from crawled sites, so nothing in it may load or run.
 - **Delivery links are presigned for 5 minutes (D-022).** A replayed deliver request returns the same, possibly expired, links. A fresh copy is always available from the body endpoint.
+
+---
+
+## K. Phase 4: model gateway
+
+### D-064 · The gateway is a library inside the worker process
+In v1, `seo_gateway` runs inside the arq worker; it is not a separate service. The pipeline reaches a model only through `Gateway.call()`. The single module that imports an LLM SDK is `seo_gateway/anthropic_provider.py`, loaded lazily by `providers.from_env()`. The provenance guard still proves that `seo_core` and `seo_worker` never import one. The worker builds the provider at startup from `ANTHROPIC_API_KEY` and hands it to the `Runner`. The API process never builds one, so in v1 "the gateway process" (D-033) means the worker. Tests pass a `FakeProvider` explicitly, so a key in someone's shell can never make a test call a real model.
+
+### D-065 · `temperature` is recorded, not sent; `effort` controls depth
+The current Sonnet- and Haiku-class models reject non-default sampling values, and the newest API version rejects `temperature` on every model. The blueprint 5.1 temperatures (analysis 0.2, brief 0.3, extract 0) are therefore stored in `prompt_versions.temperature` as recorded intent, and never sent. Output stability comes from:
+- JSON-Schema-constrained output (`output_config.format`);
+- the claims check;
+- a new `prompt_versions.effort` column: `medium` for analysis and brief, `low` for extraction.
+
+### D-066 · No server-side refusal fallback
+A fallback model would be billed at a price the cost cap never checked. When the model declines (`stop_reason = refusal`), the call is logged `refused` and the stage fails closed with `model_refused`.
+
+### D-067 · How the cost cap is computed
+- **Before every attempt (the retry included):** worst case = input upper bound × the higher of the input and cache-write prices, plus `max_tokens` × the output price. The input bound is one token per character of system, messages and schema, plus 400.
+- **Refusal:** if spend so far (the sum of `model_calls.cost_usd` for the run) plus that worst case would pass `runs.cost_budget_usd` (default $0.60), the call is refused. A `budget_exceeded` row with cost 0 is logged, and the provider is never called.
+- **Actual cost:** computed from the reported usage (uncached input, cache reads, cache writes, output) and `model_prices`. A rejected attempt still costs money and is logged with its cost.
+- **Before Build (D-032):** `GET /v1/runs/{id}/cost-estimate` and `cost_estimate` on `GET /v1/runs/{id}` give spend so far plus a ceiling: each needed step's `max_tokens` plus a 20k-token input bound. `POST /build` is refused with `budget_exceeded` (429) when spend plus the ceiling passes the budget.
+- **Today's ceilings:**
+
+  | Build | Ceiling |
+  |---|---|
+  | analysis | $0.11 |
+  | extract | $0.0035 |
+  | brief | $0.13 |
+  | Full build | ≈ $0.24 |
+
+### D-068 · Model text reaches a report only by injection
+The claims check proves that each number in the model's text equals a value its claim references. After it passes, `seo_core.model_text.to_blocks`:
+- replaces every such number with that key, swallowing a trailing `%`/`٪` when the row's unit is `%`;
+- leaves the remaining text with no digits at all.
+
+The builder then renders those keys through `num()` from the numbers table, just like `{{num:key}}` in a template. It copies their rows onto the artefact version (D-027) and still fails on any stray digit. `build_report(dynamic_keys=…)` holds these keys to the same rule: no row with provenance, no build.
+
+At build time, the values the model saw are compared with the current values. If they changed, the build fails with `claims_invalid` instead of putting an old number under a new sentence.
+
+Two kinds of input are kept away from the model:
+- text facts that contain digits, such as the run date;
+- digits in crawled page titles (`strip_digits`), so a pack size cannot leak into client text.
+
+### D-069 · Which steps exist in v1, and what is retried
+| Step | Model class | Output |
+|---|---|---|
+| `analysis` | Sonnet | the «القراءة التحليلية» section of `technical_audit` |
+| `extract_facts` | Haiku | the store's product topics, from category and product page titles |
+| `brief` | Sonnet | the `content_brief` artefact (`produced_by = model:brief`) |
+
+`judge_severity`, `section_draft`, `arabic_qa`, `review_checklist` and `client_summary` are not in v1.
+
+Retries:
+- `claims_invalid` is retried once. The retry sends the previous answer and the exact problems, then fails closed (5.5).
+- `invalid_json` (schema violation, or output cut at `max_tokens`) is not retried, because decoding is already schema-constrained.
+- Provider 5xx and connection errors keep their retryability, so the stage backoff applies, still under the cost cap.
+
+### D-070 · Without a key, model steps say so and measured reports still build
+With no `ANTHROPIC_API_KEY`, `model_analysis` is recorded as `skipped` with `provider_not_configured`. `technical_audit` builds without the analysis section, `ai_visibility` builds as before, and no `content_brief` is made. A stage that returns `{"skipped": reason}` is now stored as `skipped`, not `done`.
+
+### D-071 · `POST /v1/runs/{id}/model-outputs` is the reviewer's edit
+- **Input:** `{kind: "content_brief", text, prompt_version_id}`. The prompt version must belong to the `brief` step.
+- **When:** only while the run is `ready_for_review`.
+- **Numbers:** may appear only as `{{num:key}}`.
+- **Validation:** the text is dry-run through the builder first. A bare or unknown number returns 422 `unbound_placeholder`, and no version is created.
+- **On success:** it becomes the artefact's next version, with `produced_by = human:<user_id>` and the base `prompt_version_id`. It is pending review again: a new version resets approval, as non-negotiable 2 requires.
+
+`drafted_section` is v2.
+
+### D-072 · Prompt versions are immutable in the database
+A trigger refuses any change to the body, model, schemas, `max_tokens`, temperature or effort of an `active` or `retired` version, and refuses to reactivate a retired version. A change means a new version (5.2). Two rules from 0001 still apply: one active version per prompt, and the app role cannot write prompts at all. Migration 0002 seeds the shared prompts and the list prices, and is the only place a model ID appears (a test greps for them).
+
+### D-073 · Prices and the live call
+Seeded list prices per million tokens, as of 2026-11-03:
+
+| Model class | Input | Output | Cache read | Cache write (5-minute) |
+|---|---|---|---|---|
+| Sonnet | $2.00 | $10.00 | $0.10 | $2.50 |
+| Haiku | $0.10 | $0.50 | $0.01 (assumed) | $0.125 |
+
+The Haiku cache-read price is not in my source, so 0.1× input is assumed: verify it before production.
+
+The Phase 4 live brief could not run in the cloud build session. Anthropic keys cannot be stored as that environment's network secrets. The live run belongs in the docker setup (Phase 6) with `ANTHROPIC_API_KEY` in `.env`, or locally with `python -m seo_worker.cli build --run-id … --inline`.

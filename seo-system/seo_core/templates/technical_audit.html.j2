@@ -14,6 +14,9 @@
   .meta { color: var(--muted); font-size: 14px; }
   .tag { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 10px; border: 1px solid; }
   .tag.measured { color: var(--ok); border-color: var(--ok); }
+  .tag.model { color: var(--brand); border-color: var(--brand); }
+  .analysis { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 6px 22px 14px; }
+  .analysis h3 { font-size: 17px; margin: 18px 0 6px; } .analysis ul { padding-inline-start: 20px; margin: 6px 0; } .analysis li { margin: 6px 0; }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0; }
   .kpi { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
   .kpi .v { font-size: 26px; font-weight: 700; } .kpi .l { color: var(--muted); font-size: 13px; }
@@ -38,6 +41,12 @@
 </header>
 
 <p class="note">كل رقم في هذا التقرير مأخوذ من قياس فعلي على الموقع ومربوط بمصدره (الجدول، الصف، وطريقة القياس). ما لم نستطع قياسه مكتوب «لم نقِس»، ولا نقدّره.</p>
+
+{% if analysis %}
+<h2>القراءة التحليلية <span class="tag model">صياغة نموذج لغوي · أرقامها من القياس</span></h2>
+<div class="analysis">{{ mt(analysis) }}</div>
+<p class="note">هذا القسم كتبه نموذج لغوي من القياسات أعلاه فقط، وكل رقم فيه فُحص آليًا مقابل قياس مسجّل ثم حُقن من جدول القياسات؛ ويُراجَع بشريًا قبل التسليم.</p>
+{% endif %}
 
 <h2>نطاق الفحص <span class="tag measured">مقاس</span></h2>
 <div class="kpis">

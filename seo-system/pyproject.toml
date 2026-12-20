@@ -5,7 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
   "psycopg[binary]>=3.2", "psycopg-pool>=3.2", "httpx>=0.27", "selectolax>=0.3.21",
   "protego>=0.3", "jinja2>=3.1", "arq>=0.26", "boto3>=1.34", "fastapi>=0.115",
-  "uvicorn>=0.30", "pyjwt>=2.8", "pydantic>=2.7",
+  "uvicorn>=0.30", "pyjwt>=2.8", "pydantic>=2.7", "jsonschema>=4.22", "anthropic>=2.20",
 ]
 
 [project.optional-dependencies]

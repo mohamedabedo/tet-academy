@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>بريف محتوى — {{ ev(client_name) }}</title>
+<style>
+  :root { --ink:#1d1b26; --muted:#5b5872; --line:#e4e1ee; --brand:#4b2e83; --bad:#b42318; --ok:#067647; --warn:#b54708; --bg:#faf9fc; }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans Arabic", "Noto Sans Arabic", "Segoe UI", Tahoma, sans-serif; color: var(--ink); background: var(--bg); margin: 0; line-height: 1.75; }
+  main { max-width: 980px; margin: 0 auto; padding: 40px 28px 80px; }
+  header { border-bottom: 3px solid var(--brand); padding-bottom: 18px; margin-bottom: 28px; }
+  h1 { font-size: 28px; margin: 0 0 6px; } h2 { font-size: 21px; margin: 36px 0 12px; display: flex; gap: 10px; align-items: center; }
+  .meta { color: var(--muted); font-size: 14px; }
+  .tag { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 10px; border: 1px solid; }
+  .tag.measured { color: var(--ok); border-color: var(--ok); }
+  .tag.model { color: var(--brand); border-color: var(--brand); }
+  .analysis { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 6px 22px 14px; }
+  .analysis h3 { font-size: 17px; margin: 18px 0 6px; } .analysis ul { padding-inline-start: 20px; margin: 6px 0; } .analysis li { margin: 6px 0; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0; }
+  .kpi { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .kpi .v { font-size: 26px; font-weight: 700; } .kpi .l { color: var(--muted); font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 14px; }
+  th, td { text-align: start; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f3f1f8; font-weight: 600; }
+  td.n { white-space: nowrap; font-weight: 600; }
+  .num { unicode-bidi: isolate; }
+  .meta .ev { font-family: inherit; font-size: inherit; color: inherit; }
+  .ev { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; color: var(--muted); word-break: break-all; }
+  .sev-high { color: var(--bad); font-weight: 700; } .sev-med { color: var(--warn); font-weight: 700; }
+  .note { background: #fff; border-inline-start: 4px solid var(--brand); padding: 12px 16px; border-radius: 8px; color: var(--muted); font-size: 14px; }
+  footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+  @media print { body { background: #fff; } .kpi, table { break-inside: avoid; } }
+</style>
+</head>
+<body><main>
+
+<header>
+  <h1>بريف محتوى لصفحة جديدة</h1>
+  <div class="meta">العميل: {{ ev(client_name) }} · الموقع: {{ ev(site_url) }} · المنصة: {{ ev(platform) }} · تاريخ القياس: {{num:run_date}}</div>
+</header>
+
+<p class="note">هذا البريف كتبه نموذج لغوي من قياسات التشغيل وأسئلة قياس الظهور في محركات الذكاء الاصطناعي. كل رقم فيه فُحص آليًا مقابل قياس مسجّل ثم حُقن من جدول القياسات. البيانات التي يجب أن يضيفها المتجر بنفسه مكتوبة «يُضاف من بيانات المتجر». لا يُستخدم قبل موافقة مراجِع باسمه.</p>
+
+<h2>البريف <span class="tag model">صياغة نموذج لغوي · أرقامها من القياس</span></h2>
+<div class="analysis">{{ mt(brief) }}</div>
+
+{% if topics %}
+<h2>موضوعات المتجر التي بُني عليها البريف <span class="tag model">استخراج آلي من عناوين الصفحات</span></h2>
+<div class="analysis">{{ mt(topics) }}</div>
+{% endif %}
+
+<footer>
+  مخرج نموذج لغوي مقيَّد بقياسات التشغيل. نسخة البروبت: {{ ev(prompt_label) }}.
+  لا يُطبَّق أي تعديل على الموقع تلقائيًا.
+</footer>
+</main></body>
+</html>

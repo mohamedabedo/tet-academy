@@ -6,7 +6,7 @@ Built from `BLUEPRINT_ar` and the v1 build prompt. It lives in this folder and i
 - `DECISIONS.md`: blueprint gaps and conflicts, with the decision taken for each
 - `ROADMAP.md`: v1 → v2 → v3 SaaS direction
 
-Status: **Phase 3 done**. The pipeline library, worker (arq), renderer and report builder (Phase 2) are now driven by the HTTP API (Phase 3). All guards are green. Real runs so far: sapfitwear.com (Shopify), salla.sa/baytaltmar.com (Salla) and qharft.zid.store (Zid).
+Status: **Phase 4 done**: model gateway with versioned prompts, schema-validated JSON, the claims check, `model_calls` cost logging and the per-run cost cap. The pipeline library, worker (arq), renderer and report builder (Phase 2) are driven by the HTTP API (Phase 3). All guards are green. Real runs so far: sapfitwear.com (Shopify), salla.sa/baytaltmar.com (Salla) and qharft.zid.store (Zid).
 
 ## Setup and tests
 
@@ -51,11 +51,29 @@ Every request needs `Authorization: Bearer <token>`. Errors are RFC 7807 (`appli
 | GET | `/v1/runs/{id}/questions` | AI-visibility questions × engines, captured or not |
 | POST | `/v1/runs/{id}/answers` | paste an engine answer → scored at once |
 | POST | `/v1/runs/{id}/answers/{answer_id}/rescore` | score again with the current brand terms |
-| POST | `/v1/runs/{id}/build` | `{kinds?}` → 202, builds new artefact versions |
+| GET | `/v1/runs/{id}/cost-estimate` | `?kinds=` spend so far + ceiling vs budget (before Build) |
+| POST | `/v1/runs/{id}/build` | `{kinds?}` → 202, builds new artefact versions; 429 `budget_exceeded` if the ceiling passes the budget |
+| POST | `/v1/runs/{id}/model-outputs` | `{kind: "content_brief", text, prompt_version_id}` → 201, the reviewer's edit as a new pending version (numbers only as `{{num:key}}`) |
 | GET | `/v1/artefacts/{id}/versions` | versions, status, approvals |
 | GET | `/v1/artefacts/{id}/versions/{v}/body` | the report (`?format=html`) |
 | GET | `/v1/artefacts/{id}/versions/{v}/numbers` | every number with its source |
 | POST | `/v1/approvals` | `{artefact_version_id, decision, reviewer_name, note?}` |
 | POST | `/v1/runs/{id}/deliver` | `{channel: "link"}`, only when every artefact is approved |
 
-`POST /v1/runs/{id}/model-outputs` arrives with the model gateway (Phase 4).
+## Model gateway (Phase 4, blueprint 5)
+
+The pipeline reaches a model only through `seo_gateway.Gateway.call()`. The only module that imports the Anthropic SDK is `seo_gateway/anthropic_provider.py`.
+
+- **Prompts:** rows in `prompt_versions` (seed migration 0002), never files. Each row holds the model ID, `max_tokens`, effort and output JSON Schema. Active versions are frozen by a trigger.
+- **Steps in v1:**
+  - `analysis` (Sonnet-class): the analytical reading inside the technical audit.
+  - `extract_facts` (Haiku-class): the store's topics.
+  - `brief` (Sonnet-class): the `content_brief` artefact.
+- **Numbers:** every number the model writes must equal a measured value whose key its claim references. Otherwise `claims_invalid`: one retry with feedback, then the stage fails closed. Accepted numbers are injected into the report from the numbers table with their provenance.
+- **Cost:** every attempt is logged in `model_calls` with its tokens, cost and latency. A call whose worst case would pass `runs.cost_budget_usd` ($0.60 by default) is refused with `budget_exceeded` before it is sent.
+- **No key:** with `ANTHROPIC_API_KEY` empty, the model steps are recorded as skipped (`provider_not_configured`) and the measured reports still build.
+
+```
+ANTHROPIC_API_KEY=... .venv/bin/python -m seo_worker.cli build --run-id <run> --inline   # live build + model calls
+.venv/bin/python -m seo_worker.cli show --run-id <run>                                    # stages + model_calls with cost
+```

@@ -401,7 +401,7 @@ def test_build_rejects_unknown_kinds(world):
     run = built_run(world, a, status="awaiting_evidence", kinds=())
     assert_problem(world["client"].post(f"/v1/runs/{run['run']}/build",
                                         headers=auth(a, key=new_key()),
-                                        json={"kinds": ["content_brief"]}),
+                                        json={"kinds": ["client_summary"]}),
                    400, "invalid_request")
 
 
@@ -549,3 +549,105 @@ def test_a_new_version_resets_status_to_pending_review(world):
     latest = got["artefacts"][0]["latest_version"]
     assert latest["version"] == 2 and latest["status"] == "pending_review"
     assert got["actions"]["can_deliver"] is False
+
+
+# ============================================================ Phase 4: cost & model outputs
+def test_cost_estimate_before_build(world):
+    a = world["a"]
+    run = built_run(world, a, status="awaiting_evidence", kinds=())
+    c = world["client"]
+    full = c.get(f"/v1/runs/{run['run']}/cost-estimate", headers=auth(a)).json()
+    assert [s["step"] for s in full["steps"]] == ["analysis", "extract_facts", "brief"]
+    assert full["spent_usd"] == "0" and full["budget_usd"] == "0.6000" and full["within_budget"]
+    only = c.get(f"/v1/runs/{run['run']}/cost-estimate?kinds=technical_audit", headers=auth(a))
+    assert [s["step"] for s in only.json()["steps"]] == ["analysis"]
+    detail = c.get(f"/v1/runs/{run['run']}", headers=auth(a)).json()
+    assert detail["cost_estimate"]["ceiling_usd"] == full["ceiling_usd"]
+    assert_problem(c.get(f"/v1/runs/{run['run']}/cost-estimate?kinds=nope", headers=auth(a)),
+                   400, "invalid_request")
+
+
+def test_build_refused_when_the_ceiling_passes_the_budget(world):
+    a = world["a"]
+    run = built_run(world, a, status="awaiting_evidence", kinds=())
+    with psycopg.connect(world["admin"], autocommit=True) as x:
+        x.execute("update runs set cost_budget_usd = 0.05 where id = %s", (run["run"],))
+    before = len(world["queue"].jobs)
+    r = world["client"].post(f"/v1/runs/{run['run']}/build", headers=auth(a, key=new_key()),
+                             json={"kinds": ["technical_audit"]})
+    assert_problem(r, 429, "budget_exceeded")
+    assert r.json()["detail"]["budget_usd"] == "0.0500"
+    assert len(world["queue"].jobs) == before
+    ok = world["client"].post(f"/v1/runs/{run['run']}/build", headers=auth(a, key=new_key()),
+                              json={"kinds": ["ai_visibility"]})           # no model step
+    assert ok.status_code == 202
+
+
+def _brief_pv(world):
+    with psycopg.connect(world["admin"]) as x:
+        return str(x.execute("select v.id from prompt_versions v join prompts p on"
+                             " p.id = v.prompt_id where p.key = 'brief' and p.tenant_id is null"
+                             " and v.status = 'active'").fetchone()[0])
+
+
+def test_reviewer_edit_becomes_a_new_pending_version_with_provenance(world):
+    a = world["a"]
+    run = built_run(world, a, kinds=())
+    pv = _brief_pv(world)
+    text = "## الصفحة المقترحة\nدليل شراء.\n- من {{num:rule_title_max}} حرفًا كحد أعلى للعنوان"
+    r = world["client"].post(f"/v1/runs/{run['run']}/model-outputs",
+                             headers=auth(a, key=new_key()),
+                             json={"kind": "content_brief", "text": text, "prompt_version_id": pv})
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out["version"] == 1 and out["status"] == "pending_review"
+    assert out["number_keys"] == ["rule_title_max"]
+    with psycopg.connect(world["admin"]) as x:
+        pb, pvid, ok = x.execute("select produced_by, prompt_version_id, build_ok from"
+                                 " artefact_versions where id = %s",
+                                 (out["artefact_version_id"],)).fetchone()
+        src = x.execute("select source_table, method from numbers where artefact_version_id = %s"
+                        " and key = 'rule_title_max'", (out["artefact_version_id"],)).fetchone()
+    assert pb == f"human:{a['reviewer']}" and str(pvid) == pv and ok
+    assert src[0] == "runs" and src[1].startswith("rule_config")
+    body = world["client"].get(f"/v1/artefacts/{out['artefact_id']}/versions/1/body",
+                               headers=auth(a))
+    assert 'data-key="rule_title_max"' in body.text and "دليل شراء" in body.text
+
+
+@pytest.mark.parametrize("text,status,code", [
+    ("الصفحة تزيد المبيعات 30%", 422, "unbound_placeholder"),        # bare number
+    ("{{num:made_up_key}} صفحة", 422, "unbound_placeholder"),          # no such fact
+])
+def test_reviewer_edit_with_unbacked_numbers_is_rejected_without_a_version(world, text, status, code):
+    a = world["a"]
+    run = built_run(world, a, kinds=())
+    r = world["client"].post(f"/v1/runs/{run['run']}/model-outputs",
+                             headers=auth(a, key=new_key()),
+                             json={"kind": "content_brief", "text": text,
+                                   "prompt_version_id": _brief_pv(world)})
+    assert_problem(r, status, code)
+    with psycopg.connect(world["admin"]) as x:
+        assert x.execute("select count(*) from artefacts where run_id = %s",
+                         (run["run"],)).fetchone()[0] == 0
+
+
+def test_model_outputs_only_during_review_and_only_for_brief_prompts(world):
+    a = world["a"]
+    measuring = built_run(world, a, status="awaiting_evidence", kinds=())
+    body = {"kind": "content_brief", "text": "نص", "prompt_version_id": _brief_pv(world)}
+    assert_problem(world["client"].post(f"/v1/runs/{measuring['run']}/model-outputs",
+                                        headers=auth(a, key=new_key()), json=body),
+                   409, "illegal_transition")
+    review = built_run(world, a, kinds=())
+    assert_problem(world["client"].post(f"/v1/runs/{review['run']}/model-outputs",
+                                        headers=auth(a, key=new_key()),
+                                        json={**body, "kind": "drafted_section"}),
+                   400, "invalid_request")
+    with psycopg.connect(world["admin"]) as x:
+        other = str(x.execute("select v.id from prompt_versions v join prompts p on"
+                              " p.id = v.prompt_id where p.key = 'analysis'").fetchone()[0])
+    assert_problem(world["client"].post(f"/v1/runs/{review['run']}/model-outputs",
+                                        headers=auth(a, key=new_key()),
+                                        json={**body, "prompt_version_id": other}),
+                   400, "invalid_request")

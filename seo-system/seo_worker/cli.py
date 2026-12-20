@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 
 from seo_app.db import connect
 from seo_core.aivis import DEFAULT_ENGINES, default_questions
+from seo_gateway.providers import from_env as provider_from_env
 from seo_worker.config import Settings
 from seo_worker.runner import InlineQueue, Runner, create_run
 
@@ -32,7 +33,7 @@ def _runner(inline: bool) -> tuple[Runner, InlineQueue | None]:
     s = Settings()
     if inline:
         q = InlineQueue()
-        r = Runner(s, q)
+        r = Runner(s, q, provider=provider_from_env())
         q.runner = r
         return r, q
     from seo_worker.queue import ArqClientQueue
@@ -122,7 +123,7 @@ def paste_answer(a):
 def build(a):
     t = _tenant_of("runs", a.run_id)
     r, q = _runner(a.inline)
-    r.request_build(t, a.run_id)
+    r.request_build(t, a.run_id, a.kinds.split(",") if a.kinds else None)
     if q:
         q.drain()
         show_run(t, a.run_id)
@@ -138,7 +139,8 @@ def resume(a):
 
 def show_run(t, rid):
     with connect(os.environ["DATABASE_URL"], tenant_id=t) as c:
-        run = c.execute("select status, error_code, cost_usd from runs where id = %s",
+        run = c.execute("select status, error_code, (select coalesce(sum(cost_usd), 0) from"
+                        " model_calls m where m.run_id = r.id) from runs r where id = %s",
                         (rid,)).fetchone()
         print(f"\nrun {rid}: status={run[0]} error={run[1]} cost_usd={run[2]}")
         for k, st, att, m, ec in c.execute(
@@ -146,6 +148,10 @@ def show_run(t, rid):
                 " order by array_position(array['crawl','catalog','render','aivis_score',"
                 "'model_analysis','build'], key)", (rid,)).fetchall():
             print(f"  {k:15} {st:15} attempt={att} {ec or ''} {json.dumps(m or {}, ensure_ascii=False)[:160]}")
+        for row in c.execute("select purpose, model, status, attempt, input_tokens, cached_tokens,"
+                             " output_tokens, cost_usd, latency_ms from model_calls where run_id = %s"
+                             " order by created_at", (rid,)).fetchall():
+            print("  model_call  {} {} {} attempt={} in={} cached={} out={} ${} {}ms".format(*row))
 
 
 def show(a):
@@ -167,6 +173,7 @@ def main():
         p.add_argument(f"--{f}", required=True)
     p.set_defaults(fn=paste_answer)
     p = sub.add_parser("build"); p.add_argument("--run-id", required=True)
+    p.add_argument("--kinds", help="comma list: technical_audit,ai_visibility,content_brief")
     p.add_argument("--inline", action="store_true"); p.set_defaults(fn=build)
     p = sub.add_parser("resume"); p.add_argument("--run-id", required=True)
     p.add_argument("--inline", action="store_true"); p.set_defaults(fn=resume)

@@ -28,8 +28,6 @@ MEASURING = ["crawl", "catalog", "render"]
 GENERATING = ["aivis_score", "model_analysis", "build"]
 NEXT = {"crawl": "catalog", "catalog": "render", "render": None,
         "aivis_score": "model_analysis", "model_analysis": "build", "build": None}
-# model_analysis belongs to the model gateway (Phase 4); until then it is skipped.
-NOT_YET_BUILT = {"model_analysis"}
 
 
 class Queue(Protocol):
@@ -54,7 +52,7 @@ def create_run(conn, *, tenant_id, site_id, requested_by, question_set_id=None,
 # ------------------------------------------------------------------ state changes
 # Split from enqueueing so the API can make the change inside its own request
 # transaction (actor = the user) and enqueue only after it commits (blueprint 3.5).
-BUILD_KINDS = ("technical_audit", "ai_visibility")
+BUILD_KINDS = ("technical_audit", "ai_visibility", "content_brief")
 
 
 def prepare_build(conn, run_id, kinds: list[str] | None = None) -> None:
@@ -89,7 +87,10 @@ def retry_job(tenant_id, run_id, key: str) -> tuple[tuple, str]:
 # ------------------------------------------------------------------ jobs
 class Runner:
     def __init__(self, settings, queue: Queue, storage: Storage | None = None,
-                 sleep=time.sleep):
+                 sleep=time.sleep, provider=None):
+        # provider: the model gateway's Provider. Passed in explicitly (the arq worker
+        # builds it from env); None means model steps are skipped and say so.
+        self.provider = provider
         self.settings = settings
         self.queue = queue
         self.storage = storage or Storage.from_settings(settings)
@@ -157,7 +158,7 @@ class Runner:
             if stage[0] in ("done", "skipped"):
                 c.commit()
                 return self._advance(c, run, key)
-            if key in NOT_YET_BUILT or (key == "aivis_score" and not run["question_set_id"]):
+            if key == "aivis_score" and not run["question_set_id"]:
                 c.execute("update run_stages set status = 'skipped', finished_at = now()"
                           " where run_id = %s and key = %s", (run_id, key))
                 c.commit()
@@ -170,15 +171,17 @@ class Runner:
             c.commit()
             t0 = time.monotonic()
             try:
-                metrics = STAGES[key](Ctx(c, self.storage, self.settings, run))
+                metrics = STAGES[key](Ctx(c, self.storage, self.settings, run, self.provider))
             except Exception as e:      # noqa: BLE001 - every failure is recorded, then classified
                 c.rollback()
                 err = e if isinstance(e, StageError) else StageError(
                     "stage_failed", f"{type(e).__name__}: {e}", retryable=True)
                 return self._failed(c, run, key, attempt, err, traceback.format_exc(limit=5))
             metrics = {**(metrics or {}), "duration_s": round(time.monotonic() - t0, 1)}
-            c.execute("update run_stages set status = 'done', finished_at = now(), metrics = %s"
-                      " where run_id = %s and key = %s", (Jsonb(metrics), run_id, key))
+            # A stage that had nothing to do says why and is recorded as skipped.
+            status = "skipped" if "skipped" in metrics else "done"
+            c.execute("update run_stages set status = %s, finished_at = now(), metrics = %s"
+                      " where run_id = %s and key = %s", (status, Jsonb(metrics), run_id, key))
             c.execute("insert into audit_events (tenant_id, actor_type, entity, entity_id, action,"
                       " detail) values (%s,'system','run_stages',%s,'stage.done',%s)",
                       (tenant_id, f"{run_id}:{key}", Jsonb(metrics)))

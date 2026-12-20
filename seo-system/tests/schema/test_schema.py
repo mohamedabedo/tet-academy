@@ -47,15 +47,15 @@ def tables(conn):
 
 def test_up_down_up_round_trip(dsns):
     admin, _ = dsns
-    assert migrate.upgrade(admin, ROLE) == ["0001"]
+    assert migrate.upgrade(admin, ROLE) == ["0001", "0002"]
     assert migrate.upgrade(admin, ROLE) == []                    # idempotent
     with psycopg.connect(admin) as c:
         assert BLUEPRINT_TABLES <= tables(c)
-    assert migrate.downgrade(admin, ROLE) == ["0001"]
+    assert migrate.downgrade(admin, ROLE) == ["0002", "0001"]
     with psycopg.connect(admin) as c:
         assert tables(c) == {"schema_migrations"}
         assert not c.execute("select 1 from pg_proc where proname='app_current_tenant'").fetchone()
-    assert migrate.upgrade(admin, ROLE) == ["0001"]
+    assert migrate.upgrade(admin, ROLE) == ["0001", "0002"]
 
 
 @pytest.fixture()

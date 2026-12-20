@@ -59,15 +59,20 @@ def format_value(r: Mapping, digits: str = "latn") -> str:
 
 
 def build_report(template: str, numbers: Iterable[Mapping], *, context: Mapping | None = None,
-                 digits: str = "latn") -> str:
+                 digits: str = "latn", dynamic_keys: Iterable[str] = ()) -> str:
+    """`dynamic_keys`: keys injected through num() from context data (model text blocks,
+    seo_core.model_text) rather than written as {{num:key}} in the template. They are
+    held to the same rule: no row with provenance, no build."""
     rows = {r["key"]: r for r in numbers}
 
-    unbound = sorted({k for k in _PLACEHOLDER.findall(template)
-                      if k not in rows or not _has_provenance(rows[k])})
+    wanted = set(_PLACEHOLDER.findall(template)) | set(dynamic_keys)
+    unbound = sorted({k for k in wanted if k not in rows or not _has_provenance(rows[k])})
     if unbound:
         raise BuildError("unbound_placeholder", f"no measured value for: {', '.join(unbound)}")
 
     def num(key: str) -> Markup:
+        if key not in wanted:
+            raise BuildError("unbound_placeholder", f"undeclared number key: {key}")
         r = rows[key]
         return Markup('<span class="num" data-key="{}" dir="ltr">{}</span>').format(key, format_value(r, digits))
 

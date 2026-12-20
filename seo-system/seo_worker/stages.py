@@ -11,6 +11,7 @@ import json
 import math
 import pathlib
 from dataclasses import dataclass
+from decimal import Decimal
 
 import httpx
 from psycopg.types.json import Jsonb
@@ -19,8 +20,10 @@ from seo_core import rules
 from seo_core.aivis import domains_in, score_answer
 from seo_core.catalog import catalog_page, needs_render
 from seo_core.crawl import BotProtection, Crawler, crawl, plan_crawl
+from seo_core.model_text import MACROS, ModelTextError, strip_digits, to_blocks
 from seo_core.render_gap import render_gap
 from seo_core.report import BuildError, build_report
+from seo_gateway.gateway import Gateway, GatewayError, facts_block, numeric_facts
 from seo_worker import numbers_catalog as nc
 from seo_worker.storage import Storage
 
@@ -40,6 +43,7 @@ class Ctx:
     storage: Storage
     settings: object
     run: dict             # runs row joined with site/client fields
+    provider: object = None   # seo_gateway Provider; None = no model configured
 
 
 def load_run(conn, run_id) -> dict:
@@ -251,6 +255,96 @@ def stage_aivis_score(ctx: Ctx) -> dict:
     return {"answers": len(answers), "mentioned": mentioned}
 
 
+# ------------------------------------------------------------------ model analysis
+DEFAULT_KINDS = ("technical_audit", "ai_visibility", "content_brief")
+REGISTER = {"saudi": "saudi", "egyptian": "egyptian", "msa": "msa"}
+
+
+def requested_kinds(conn, run_id) -> set[str]:
+    """POST /v1/runs/{id}/build may ask for some kinds only; default is every kind."""
+    req = conn.execute("select metrics->'requested_kinds' from run_stages where run_id = %s"
+                       " and key = 'build'", (run_id,)).fetchone()
+    return set(req[0]) if req and req[0] else set(DEFAULT_KINDS)
+
+
+def _model_facts(conn, run) -> list[dict]:
+    rows = nc.compute(conn, run["id"], nc.TECHNICAL + nc.RULES)
+    if run["question_set_id"]:
+        rows += nc.compute(conn, run["id"], nc.AI_VISIBILITY)
+    return rows
+
+
+def _client(run, platform) -> dict:
+    g = run["glossary"] or {}
+    return {"name": run["name_ar"], "site": run["base_url"], "platform": platform,
+            "market": g.get("market"), "register": REGISTER.get(g.get("dialect"), "msa"),
+            "currency": g.get("currency")}
+
+
+def _packed(r, rows) -> dict:
+    """What the build stage needs from one model call: text blocks whose numbers are
+    keys, the keys, and the values the model saw (rechecked at build time)."""
+    units = {x["key"]: x["unit"] for x in rows}
+    blocks, keys = to_blocks(r.output["text"], r.output["claims"], numeric_facts(rows), units)
+    return {"blocks": blocks, "keys": keys, "numbers": r.numbers,
+            "model_call_id": r.model_call_id, "prompt_version_id": r.prompt_version_id,
+            "prompt": f"{r.key} v{r.prompt_version}", "attempts": r.attempts,
+            "cost_usd": str(r.cost_usd)}
+
+
+def stage_model_analysis(ctx: Ctx) -> dict:
+    """Model-written sections, all through the gateway (non-negotiable 3):
+    technical_audit -> `analysis` (business reading of the facts);
+    content_brief -> `extract_facts` (store topics from page titles, Haiku-class)
+                     then `brief`. The text is only kept after the claims check."""
+    run, conn = ctx.run, ctx.conn
+    kinds = requested_kinds(conn, run["id"])
+    wants_analysis = "technical_audit" in kinds
+    wants_brief = "content_brief" in kinds and bool(run["question_set_id"])
+    if not (wants_analysis or wants_brief):
+        return {"skipped": "no model-written kind requested"}
+    if ctx.provider is None:
+        return {"skipped": "provider_not_configured"}
+
+    platform = conn.execute("select coalesce(platform, 'custom') from sites where id = %s",
+                            (run["site_id"],)).fetchone()[0]
+    rows = _model_facts(conn, run)
+    facts, numbers = facts_block(rows, nc.LABELS_AR, _client(run, platform)), numeric_facts(rows)
+    gw = Gateway(conn, ctx.provider, tenant_id=run["tenant_id"], run_id=run["id"],
+                 storage=ctx.storage)
+    out: dict = {}
+    try:
+        if wants_analysis:
+            r = gw.call("analysis", facts=facts, numbers=numbers, user=(
+                "Write the analytical reading section of this store's technical SEO audit, "
+                "following your instructions and the structure given. Return JSON."))
+            out["analysis"] = _packed(r, rows)
+        if wants_brief:
+            titles = conn.execute(
+                "select distinct title from pages where run_id = %s and status = 200"
+                " and page_type in ('category','product') and coalesce(title, '') <> ''"
+                " order by title limit 60",
+                (run["id"],)).fetchall()
+            pages = "\n".join(f"- {strip_digits(t[0])}" for t in titles if strip_digits(t[0]))
+            topics = gw.call("extract_facts", purpose="extract_facts:topics",
+                             user="PAGES:\n" + (pages or "- (no category or product pages found)"))
+            out["topics"] = _packed(topics, rows)
+            qs = conn.execute("select questions from question_sets where id = %s",
+                              (run["question_set_id"],)).fetchone()[0]
+            nonbrand = "\n".join(f"- {q['question_text']}" for q in qs if not q.get("is_brand"))
+            r = gw.call("brief", facts=facts, numbers=numbers, user=(
+                "TOPICS (extracted from the store's pages):\n" + topics.output["text"]
+                + "\n\nQUESTIONS (non-brand shopper questions we measure in AI engines):\n"
+                + nonbrand + "\n\nWrite the content brief following your instructions. Return JSON."))
+            out["brief"] = _packed(r, rows)
+    except GatewayError as e:
+        raise StageError(e.code, e.detail, retryable=e.retryable) from e
+    except ModelTextError as e:
+        raise StageError("claims_invalid", str(e), retryable=False) from e
+    out["cost_usd"] = str(gw.spent())
+    return out
+
+
 # ------------------------------------------------------------------ build
 def _examples(conn, run_id) -> dict:
     def q(sql):
@@ -279,14 +373,19 @@ def _new_version(conn, run, kind: str) -> tuple:
     return art[0], nxt
 
 
-def build_artefact(ctx: Ctx, kind: str, template: str, numbers: list[dict], context: dict) -> dict:
+def build_artefact(ctx: Ctx, kind: str, template: str, numbers: list[dict], context: dict, *,
+                   dynamic_keys=(), produced_by: str = BUILDER, prompt_version_id=None,
+                   model_call_id=None, commit: bool = True) -> dict:
     """Build one artefact version. The version, its body and every numbers row it uses
-    are written in ONE transaction: a version can never exist without its provenance."""
+    are written in ONE transaction: a version can never exist without its provenance.
+    Model-written text arrives as blocks whose numbers are keys (`dynamic_keys`); the
+    version records which prompt version and model call wrote it."""
     run, conn = ctx.run, ctx.conn
     digits = (run["glossary"] or {}).get("digits", "latn")
     artefact_id, version = _new_version(conn, run, kind)
     try:
-        body = build_report(template, numbers, context=context, digits=digits)
+        body = build_report(MACROS + template, numbers, context=context, digits=digits,
+                            dynamic_keys=dynamic_keys)
         ok, err = True, None
     except BuildError as e:
         body, ok, err = f"<!-- {e} -->", False, str(e)
@@ -295,10 +394,13 @@ def build_artefact(ctx: Ctx, kind: str, template: str, numbers: list[dict], cont
                              mime="text/html")
     vid = conn.execute(
         "insert into artefact_versions (tenant_id, artefact_id, version, render_format, body_ref,"
-        " produced_by, build_ok, build_error) values (%s,%s,%s,'html',%s,%s,%s,%s) returning id",
-        (run["tenant_id"], artefact_id, version, key, BUILDER, ok, err)).fetchone()[0]
+        " produced_by, prompt_version_id, model_call_id, build_ok, build_error)"
+        " values (%s,%s,%s,'html',%s,%s,%s,%s,%s,%s) returning id",
+        (run["tenant_id"], artefact_id, version, key, produced_by, prompt_version_id,
+         model_call_id, ok, err)).fetchone()[0]
     if ok:
         used = set(__import__("re").findall(r"\{\{\s*num:([a-z0-9_.]+)\s*\}\}", template))
+        used |= set(dynamic_keys)
         with conn.cursor() as cur:
             cur.executemany(
                 "insert into numbers (tenant_id, artefact_version_id, key, value_num, value_text,"
@@ -311,8 +413,27 @@ def build_artefact(ctx: Ctx, kind: str, template: str, numbers: list[dict], cont
                  " values (%s, 'system', 'artefact_versions', %s, %s, %s)",
                  (run["tenant_id"], str(vid), "build.ok" if ok else "build.failed",
                   Jsonb({"kind": kind, "version": version, "error": err})))
-    conn.commit()
-    return {"kind": kind, "version": version, "version_id": str(vid), "build_ok": ok, "error": err}
+    if commit:
+        conn.commit()
+    return {"kind": kind, "artefact_id": str(artefact_id), "version": version,
+            "version_id": str(vid), "build_ok": ok, "error": err}
+
+
+def _model_output(conn, run_id) -> dict:
+    row = conn.execute("select status, metrics from run_stages where run_id = %s and"
+                       " key = 'model_analysis'", (run_id,)).fetchone()
+    return (row[1] or {}) if row and row[0] in ("done", "skipped") else {}
+
+
+def _recheck(part: dict, rows: list[dict]) -> None:
+    """The values the model saw must still be the values we inject (a rescore between
+    the two stages would otherwise put an old number under a new sentence)."""
+    now = {r["key"]: r["value_num"] for r in rows}
+    stale = [k for k, v in part["numbers"].items()
+             if now.get(k) is None or Decimal(v) != Decimal(now[k]).normalize()]
+    if stale:
+        raise StageError("claims_invalid", f"facts changed after the model wrote them: {stale};"
+                         " rebuild to regenerate", False)
 
 
 def stage_build(ctx: Ctx) -> dict:
@@ -322,16 +443,23 @@ def stage_build(ctx: Ctx) -> dict:
                         (run["site_id"],)).fetchone()[0]
     base_ctx = {"client_name": run["name_ar"], "site_url": run["base_url"], "platform": site,
                 "rules_version": rules.VERSION}
-    # POST /v1/runs/{id}/build may ask for some kinds only; default is every kind.
-    req = conn.execute("select metrics->'requested_kinds' from run_stages where run_id = %s"
-                       " and key = 'build'", (run["id"],)).fetchone()
-    kinds = set(req[0]) if req and req[0] else {"technical_audit", "ai_visibility"}
+    kinds = requested_kinds(conn, run["id"])
+    model = _model_output(conn, run["id"])
     results = []
     if "technical_audit" in kinds:
+        rows = nc.compute(conn, run["id"], nc.TECHNICAL + nc.RULES)
+        analysis = model.get("analysis")
+        if analysis:
+            _recheck(analysis, _model_facts(conn, run))
+            rows = _model_facts(conn, run)        # the analysis may cite AI-visibility keys
         results.append(build_artefact(
             ctx, "technical_audit", (TEMPLATES / "technical_audit.html.j2").read_text(),
-            meta + nc.compute(conn, run["id"], nc.TECHNICAL + nc.RULES),
-            {**base_ctx, "examples": _examples(conn, run["id"])}))
+            meta + rows,
+            {**base_ctx, "examples": _examples(conn, run["id"]),
+             "analysis": analysis["blocks"] if analysis else None},
+            dynamic_keys=analysis["keys"] if analysis else (),
+            prompt_version_id=analysis["prompt_version_id"] if analysis else None,
+            model_call_id=analysis["model_call_id"] if analysis else None))
     if run["question_set_id"] and "ai_visibility" in kinds:
         texts = [r[0] for r in conn.execute(
             f"select answer_text from ({nc.LATEST_ANSWERS}) a", {"run": run["id"]}).fetchall()]
@@ -342,13 +470,27 @@ def stage_build(ctx: Ctx) -> dict:
             ctx, "ai_visibility", (TEMPLATES / "ai_visibility.html.j2").read_text(),
             meta + nc.compute(conn, run["id"], nc.AI_VISIBILITY),
             {**base_ctx, "competitors": competitors, "questions": questions}))
+    brief = model.get("brief")
+    if "content_brief" in kinds and brief:
+        rows = _model_facts(conn, run)
+        _recheck(brief, rows)
+        topics = model.get("topics") or {}
+        results.append(build_artefact(
+            ctx, "content_brief", (TEMPLATES / "content_brief.html.j2").read_text(), meta + rows,
+            {**base_ctx, "brief": brief["blocks"], "topics": topics.get("blocks"),
+             "prompt_label": brief["prompt"]},
+            dynamic_keys=sorted(set(brief["keys"]) | set(topics.get("keys") or [])),
+            produced_by="model:brief", prompt_version_id=brief["prompt_version_id"],
+            model_call_id=brief["model_call_id"]))
     failed = [r for r in results if not r["build_ok"]]
     if failed:
         raise StageError("unbound_placeholder", "; ".join(r["error"] for r in failed), False)
-    return {"artefacts": results}
+    skipped = model.get("skipped")
+    return {"artefacts": results, **({"model_skipped": skipped} if skipped else {})}
 
 
 STAGES = {
     "crawl": stage_crawl, "catalog": stage_catalog, "render": stage_render,
-    "aivis_score": stage_aivis_score, "build": stage_build,
+    "aivis_score": stage_aivis_score, "model_analysis": stage_model_analysis,
+    "build": stage_build,
 }

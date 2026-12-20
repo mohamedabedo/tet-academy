@@ -11,6 +11,7 @@ import asyncio
 from arq import create_pool
 from arq.connections import RedisSettings
 
+from seo_gateway.providers import from_env as provider_from_env
 from seo_worker.config import Settings
 from seo_worker.runner import Runner
 
@@ -27,7 +28,8 @@ class ArqQueue:
 
 async def startup(ctx):
     settings = Settings()
-    ctx["runner"] = Runner(settings, ArqQueue(ctx["redis"], asyncio.get_running_loop()))
+    ctx["runner"] = Runner(settings, ArqQueue(ctx["redis"], asyncio.get_running_loop()),
+                           provider=provider_from_env())
 
 
 async def start_run(ctx, tenant_id, run_id):

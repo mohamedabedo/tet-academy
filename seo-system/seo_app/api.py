@@ -42,8 +42,13 @@ from seo_app.auth import TenantMiddleware
 from seo_app.db import tenant_transaction
 from seo_app.errors import ApiError
 from seo_core.aivis import score_answer
+from seo_core.model_text import MACROS, placeholder_blocks
+from seo_core.report import BuildError, build_report
+from seo_gateway.gateway import estimate as cost_estimate
 from seo_core.run_state import ACTIVE, TERMINAL, IllegalTransition, transition
+from seo_worker import numbers_catalog as nc
 from seo_worker.numbers_catalog import LATEST_ANSWERS
+from seo_worker.stages import TEMPLATES, Ctx, _model_facts, build_artefact, load_run
 from seo_worker.runner import (ALL_STAGES, BUILD_KINDS, build_job, create_run, prepare_build,
                                prepare_retry, retry_job)
 
@@ -96,6 +101,12 @@ class AnswerCreate(BaseModel):
 
 class BuildRequest(BaseModel):
     kinds: list[str] | None = None
+
+
+class ModelOutputCreate(BaseModel):
+    kind: Literal["content_brief"]                 # drafted_section is v2
+    text: str = Field(min_length=1, max_length=20000)
+    prompt_version_id: str
 
 
 class ApprovalCreate(BaseModel):
@@ -386,6 +397,20 @@ def create_app(settings: ApiSettings | None = None, *, queue=None, storage=None,
                            {"reason": "reviewer_user_id is not a reviewer in this tenant"})
         return str(row[0])
 
+    def default_kinds(r) -> list[str]:
+        return [k for k in BUILD_KINDS if r["question_set_id"] or k == "technical_audit"]
+
+    @app.get("/v1/runs/{run_id}/cost-estimate")
+    def get_cost_estimate(run_id: str, request: Request, kinds: str | None = None,
+                          _u: dict = Depends(current_user)):
+        """D-032: what Build would cost at most, before the user presses it (screen 5)."""
+        wanted = [k for k in (kinds or "").split(",") if k] or None
+        if wanted and set(wanted) - set(BUILD_KINDS):
+            raise ApiError("invalid_request", {"field": "kinds", "allowed": list(BUILD_KINDS)})
+        with tx(request) as c:
+            r = run_row(c, run_id)
+            return cost_estimate(c, r["id"], wanted or default_kinds(r))
+
     @app.get("/v1/runs/{run_id}")
     def get_run(run_id: str, request: Request, _u: dict = Depends(current_user)):
         with tx(request) as c:
@@ -395,6 +420,7 @@ def create_app(settings: ApiSettings | None = None, *, queue=None, storage=None,
             return {
                 "run": run_summary(r), "stages": stages_of(c, r["id"]), "artefacts": artefacts,
                 "cost_usd": _num(r["cost_usd"]), "evidence": evidence,
+                "cost_estimate": cost_estimate(c, r["id"], default_kinds(r)),
                 "actions": {
                     "can_cancel": r["status"] in ACTIVE,
                     "can_answer": r["status"] in ("awaiting_evidence", "ready_for_review")
@@ -647,6 +673,10 @@ def create_app(settings: ApiSettings | None = None, *, queue=None, storage=None,
             if kinds == ["ai_visibility"] and not r["question_set_id"]:
                 raise ApiError("invalid_request", {"field": "kinds",
                                                    "reason": "run_has_no_question_set"})
+            est = cost_estimate(c, r["id"], kinds or default_kinds(r))
+            if not est["within_budget"]:
+                raise ApiError("budget_exceeded", {k: est[k] for k in
+                                                   ("spent_usd", "ceiling_usd", "budget_usd")})
             try:
                 prepare_build(c, r["id"], kinds)
             except IllegalTransition as e:
@@ -657,6 +687,51 @@ def create_app(settings: ApiSettings | None = None, *, queue=None, storage=None,
         args, job_id = build_job(request.state.tenant_id, r["id"])
         enqueue_after_commit(*args, job_id=job_id)
         return JSONResponse(resp, status_code=202)
+
+    @app.post("/v1/runs/{run_id}/model-outputs", status_code=201)
+    def model_output(run_id: str, body: ModelOutputCreate, request: Request,
+                     u: dict = Depends(current_user)):
+        """A reviewer's edit of a model-written artefact becomes its next version (pending
+        review again). Numbers may appear only as {{num:key}} placeholders, rendered from
+        the run's numbers with their provenance; a bare number fails unbound_placeholder."""
+        key = idempotency.require_key(request)
+        with tx(request) as c:
+            replay = idempotency.begin(c, request, key, body.model_dump())
+            if replay:
+                return replay
+            r = run_row(c, run_id)
+            if r["status"] != "ready_for_review":
+                raise ApiError("illegal_transition", {"from": r["status"], "to": "ready_for_review",
+                                                      "reason": "edits are made during review"})
+            pv = c.execute("select v.id, p.key, v.version from prompt_versions v join prompts p"
+                           " on p.id = v.prompt_id where v.id = %s",
+                           (_uuid(body.prompt_version_id, "prompt_version_id"),)).fetchone()
+            if pv is None:
+                raise ApiError("not_found", {"resource": "prompt_version",
+                                             "id": body.prompt_version_id})
+            if pv[1] != "brief":
+                raise ApiError("invalid_request", {"field": "prompt_version_id",
+                                                   "reason": "not a brief prompt version"})
+            run = load_run(c, r["id"])
+            blocks, keys = placeholder_blocks(body.text)
+            rows = nc.run_meta(c, r["id"]) + _model_facts(c, run)
+            template = (TEMPLATES / "content_brief.html.j2").read_text()
+            context = {"client_name": run["name_ar"], "site_url": run["base_url"],
+                       "platform": run["platform"] or "custom", "brief": blocks, "topics": None,
+                       "prompt_label": f"brief v{pv[2]} · تعديل المراجِع"}
+            try:                                   # dry run: reject without making a version
+                build_report(MACROS + template, rows, context=context, dynamic_keys=keys,
+                             digits=(run["glossary"] or {}).get("digits", "latn"))
+            except BuildError as e:
+                raise ApiError("unbound_placeholder", {"message": e.detail}) from None
+            res = build_artefact(Ctx(c, storage, None, run), "content_brief", template, rows,
+                                 context, dynamic_keys=keys, produced_by=f"human:{u['id']}",
+                                 prompt_version_id=pv[0], commit=False)
+            resp = {"artefact_id": res["artefact_id"], "artefact_version_id": res["version_id"],
+                    "version": res["version"], "status": "pending_review",
+                    "number_keys": keys}
+            idempotency.finish(c, request, key, 201, resp, str(r["id"]))
+        return JSONResponse(resp, status_code=201)
 
     # ---------------------------------------------------------------- artefacts
     def artefact_version(c, artefact_id: str, v: int) -> dict:
