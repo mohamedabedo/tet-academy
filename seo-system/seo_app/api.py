@@ -22,6 +22,7 @@ import ipaddress
 import json
 import logging
 import os
+import pathlib
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -31,7 +32,8 @@ from urllib.parse import urlparse, urlunparse
 
 import psycopg
 from fastapi import Depends, FastAPI, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse,
+                               RedirectResponse, StreamingResponse)
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
@@ -285,6 +287,31 @@ def create_app(settings: ApiSettings | None = None, *, queue=None, storage=None,
                              {"run": run["id"]}).fetchone()[0]
         return {"questions": len(q), "engines": list(engines), "expected": len(q) * len(engines),
                 "captured": captured}
+
+    # ---------------------------------------------------------------- UI (Phase 5)
+    web = pathlib.Path(__file__).resolve().parents[1] / "web"
+    ui_csp = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+              " img-src 'self' data:; frame-src 'self' about:; connect-src 'self';"
+              " object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+    @app.get("/app", include_in_schema=False)
+    def ui_index():
+        return FileResponse(web / "index.html", headers={
+            "Content-Security-Policy": ui_csp, "Cache-Control": "no-cache",
+            "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/app/assets/{name}", include_in_schema=False)
+    def ui_asset(name: str):
+        if name not in ("app.js", "styles.css"):
+            raise ApiError("not_found", {"resource": "asset", "name": name})
+        return FileResponse(web / name, headers={
+            "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": ui_csp},
+            media_type="text/javascript" if name.endswith(".js") else "text/css")
+
+    @app.get("/", include_in_schema=False)
+    def root():
+        return RedirectResponse("/app")
 
     # ---------------------------------------------------------------- misc
     @app.get("/health")

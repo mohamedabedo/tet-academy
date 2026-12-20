@@ -67,7 +67,10 @@ class TenantMiddleware(BaseHTTPMiddleware):
         self.secret = _check_secret(secret)
 
     async def dispatch(self, request: Request, call_next):
-        if request.url.path in PUBLIC_PATHS:
+        path = request.url.path
+        # The UI shell (screens 2, 4, 5, 7, 8) is static and holds no data; every call it
+        # makes to /v1 carries the token.
+        if path in PUBLIC_PATHS or path in ("/", "/app") or path.startswith("/app/"):
             return await call_next(request)
         token = _token_from(request)
         if not token:

@@ -6,7 +6,7 @@ Built from `BLUEPRINT_ar` and the v1 build prompt. It lives in this folder and i
 - `DECISIONS.md`: blueprint gaps and conflicts, with the decision taken for each
 - `ROADMAP.md`: v1 → v2 → v3 SaaS direction
 
-Status: **Phase 4 done**: model gateway with versioned prompts, schema-validated JSON, the claims check, `model_calls` cost logging and the per-run cost cap. The pipeline library, worker (arq), renderer and report builder (Phase 2) are driven by the HTTP API (Phase 3). All guards are green. Real runs so far: sapfitwear.com (Shopify), salla.sa/baytaltmar.com (Salla) and qharft.zid.store (Zid).
+Status: **Phase 5 done**: Arabic RTL screens 2, 4, 5, 7 and 8 at `/app` (each in empty, loading, error and done states), on top of the model gateway (Phase 4), the HTTP API (Phase 3) and the pipeline library, worker, renderer and report builder (Phase 2). All guards are green. Real runs so far: sapfitwear.com (Shopify), salla.sa/baytaltmar.com (Salla) and qharft.zid.store (Zid).
 
 ## Setup and tests
 
@@ -32,6 +32,23 @@ node renderer/server.js                                  # renderer, :3100
 .venv/bin/python -m seo_app                              # API, :8000 (docs at /docs)
 .venv/bin/python -m seo_app.cli issue-token --email reviewer@agency.test   # v1 access token
 ```
+
+## Screens (Phase 5, blueprint 4)
+
+Open `http://localhost:8000/app` with a sign-in link:
+
+```bash
+python -m seo_app.cli issue-token --email reviewer@agency.test --link http://localhost:8000
+```
+
+| Hash | Screen |
+|---|---|
+| `#/clients` | 2: clients, their sites and last run |
+| `#/runs/new` | 4: start a run (existing site or a new URL) |
+| `#/runs/{id}` | 5: stage timeline, AI answers count, cost panel and Build, artefacts, delivery |
+| `#/artefacts/{id}[/v/{n}]` | 7 and 8: sandboxed report, the source of each number, and the approval gate |
+
+The UI is three static files (`web/`) with no build step (D-074). Screen tests: `node --test web/tests/*.test.mjs` (Playwright from `renderer/node_modules`).
 
 ## API v1 (blueprint section 3)
 

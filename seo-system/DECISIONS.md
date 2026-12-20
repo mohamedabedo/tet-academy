@@ -448,3 +448,62 @@ Seeded list prices per million tokens, as of 2026-11-03:
 The Haiku cache-read price is not in my source, so 0.1× input is assumed: verify it before production.
 
 The Phase 4 live brief could not run in the cloud build session. Anthropic keys cannot be stored as that environment's network secrets. The live run belongs in the docker setup (Phase 6) with `ANTHROPIC_API_KEY` in `.env`, or locally with `python -m seo_worker.cli build --run-id … --inline`.
+
+## L. Phase 5: screens 2, 4, 5, 7, 8
+
+### D-074 · The UI is three static files served by the API, not Next.js
+PLAN.md named Next.js for `web/`. v1 has five screens, one tenant and up to three clients, so a build step, a Node server and a second deploy unit add risk without adding value. `web/` is `index.html`, `app.js` (a vanilla ES module with a hash router) and `styles.css`, served by FastAPI at `/app`. No npm install is needed to run the UI. Moving to Next.js later only replaces `web/`; the API contract stays the same.
+
+### D-075 · Strict CSP and text-only rendering
+- **CSP on `/app` and its assets:**
+  - `script-src 'self'`: no inline scripts and no eval.
+  - `frame-ancestors 'none'`.
+  - `object-src 'none'`.
+  - `base-uri 'none'`.
+- **Assets:** only `app.js` and `styles.css` are served; any other name returns 404.
+- **Text handling:** text from the API or crawled sites goes into the DOM as text nodes only. A test fails if `app.js` contains `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function`.
+- **Report reader (screen 7):** reports are shown in an `<iframe sandbox="">` through `srcdoc`, so their scripts, forms and links cannot run (tested with a report that tries to run a script).
+
+### D-076 · Sign-in in v1 is a link with a token
+Screen 1 (login) is v2. The agency admin runs `python -m seo_app.cli issue-token --email … --link https://host`, which prints `https://host/app#token=…`.
+- **The token stays out of server logs:** it sits in the URL fragment, which is never sent to the server.
+- **Storage:** the page moves it into `sessionStorage` and removes it from the address bar.
+- **No token:** the page shows a field to paste one and makes no API calls.
+
+### D-077 · Polling, not SSE, in the v1 screens
+Screen 5 re-reads `GET /v1/runs/{id}` every 2.5 s while the run is active and stops once it is ready, failed or canceled. `GET /v1/runs/{id}/events` (SSE) remains for integrations. Polling is simpler behind proxies, and EventSource cannot send the Authorization header.
+
+### D-078 · What the four states mean on each screen
+| Screen | Empty | Loading | Error | Done |
+|---|---|---|---|---|
+| 2 Clients | No clients: shows the CLI command (screen 3 is v2) | Skeleton table | "تعذّر التحميل، أعد المحاولة" with a retry button | Table of clients |
+| 4 New run | No client to run | Skeleton, then "جارٍ البدء…" on submit | The API reason in Arabic under the field (`invalid_url` reasons; `run_already_active` with a link to that run) | Opens the run |
+| 5 Run | Queued, no stage started | Active run, timeline polling, cancel button | Failed stage with its code and a retry button | Timeline, AI answers count, the cost panel, the artefacts table |
+| 7 Reader | Not built yet | Skeleton | 404, failed build (no text shown), or a network error with retry | Sandboxed report with the source of each number |
+| 8 Gate | — | "جارٍ الإرسال…", all buttons disabled | The refusal in Arabic; the form stays usable | Badge with the decision, reviewer name and time; no second decision on an approved version |
+
+**Gate rules (screen 8):**
+- **Reviewer name:** all three decisions stay disabled until a name is typed. Spaces alone do not count, and there is no checkbox.
+- **Old versions:** shown read-only; decisions are only made on the latest version.
+- **Non-reviewers:** see no form.
+- **What is sent:** `artefact_version_id`, the typed name and an `Idempotency-Key`.
+
+**Cost panel (screen 5):**
+- **Before Build:** it shows the run's spend so far, the build's worst-case ceiling and the run cap.
+- **Report kinds:** changing them refetches `/cost-estimate`.
+- **Over the cap:** Build is disabled, with the reason shown.
+
+**Delivery:** stays disabled until every artefact is approved.
+
+### D-079 · Screens 3 and 6 are v2 and the screens say so
+"Add client" (3) and "paste AI answers" (6) are not in the v1 screen list. Screen 2's empty state shows the CLI command to add a client. Screen 5 shows how many answers have been pasted and notes that pasting is done through `POST /v1/runs/{id}/answers` for now. Nothing on these screens pretends the feature exists.
+
+### D-080 · A late response never draws over a newer screen
+The Playwright tests found two bugs, both now fixed:
+1. A slow response from the previous screen could replace the current one. Each navigation now gets a number, and a screen whose number is out of date discards its response.
+2. A link followed while `/v1/me` was loading was drawn twice. The hash listener is now attached after the first route.
+
+Each bug has a regression test.
+
+### D-081 · How the screen tests run
+`node --test web/tests/*.test.mjs` runs Playwright against the three static files, with every `/v1` route mocked per test. It needs no database, so each of the five screens can be tested in all four states, including slow responses (requests are held open to test the loading states). The Python suite (`tests/api/test_ui.py`) checks how the files are served: CSP, public paths, the asset allow-list, and that `/v1` still requires a token. The same screens were also driven against the real API and the real Zid run for the demo.

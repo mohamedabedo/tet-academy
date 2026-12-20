@@ -22,7 +22,7 @@ call that library and persist its output.
 | `approvals/approval_log.json` | who approved what | `seo_app.approvals` | `approvals` + `audit_events` |
 | `prompts/*.md` | prompt texts | seed migration | `prompts`, `prompt_versions` |
 | `templates/` | report templates | `seo_core/templates/` (no literal numbers allowed) | — |
-| `app/server.py` (`python3 app/server.py`) | local UI/server | `seo_app` (FastAPI) + `web/` (Next.js) | — |
+| `app/server.py` (`python3 app/server.py`) | local UI/server | `seo_app` (FastAPI) + `web/` (static ES module, D-074) | — |
 
 New components with no kit equivalent:
 - `seo_gateway`: the model gateway (versioned prompts, JSON schema, claims check, budget, `model_calls`).
@@ -41,7 +41,7 @@ seo-system/
   seo_app/         FastAPI: db.connect (tenant scoping), errors (RFC 7807),
                    idempotency, approvals, routes
   renderer/        Playwright service: /render, /pdf
-  web/             Next.js RTL UI: screens 2, 4, 5, 7, 8
+  web/             static RTL UI (no build step): screens 2, 4, 5, 7, 8
   deploy/          docker-compose.yml, Dockerfiles
   tests/guards/    guard tests: never edited to pass (checksummed)
   tests/…          phase tests
