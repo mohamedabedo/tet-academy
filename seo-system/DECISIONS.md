@@ -507,3 +507,56 @@ Each bug has a regression test.
 
 ### D-081 · How the screen tests run
 `node --test web/tests/*.test.mjs` runs Playwright against the three static files, with every `/v1` route mocked per test. It needs no database, so each of the five screens can be tested in all four states, including slow responses (requests are held open to test the loading states). The Python suite (`tests/api/test_ui.py`) checks how the files are served: CSP, public paths, the asset allow-list, and that `/v1` still requires a token. The same screens were also driven against the real API and the real Zid run for the demo.
+
+## M. Phase 6: one-command stack
+
+### D-082 · `docker compose` with a one-shot `setup` and a `tools` profile
+**Long-running services:** postgres, redis, minio, renderer, api and worker.
+
+**`setup`** runs once before the API and worker start (`service_completed_successfully`). It applies migrations as the migrator and creates the evidence bucket. Restarts are safe: migrations are recorded and the bucket check runs first.
+
+**`admin`** (profile `tools`) is the CLI image with migrator access, used to seed, issue sign-in links and run builds inline. Normal `up` never starts it.
+
+**One image for api, worker and admin.** Code and dependencies are identical, and the role and command differ at run time. Versions are pinned through `requirements.lock`, which is used as pip constraints.
+
+### D-083 · Least exposure in the stack
+- **Ports:** only the API is published, on `127.0.0.1`. Postgres, redis, minio and the renderer are reachable only inside the compose network.
+- **Images:** run as non-root (`seo` uid 10001 and `pwuser`). The renderer has its own container and 1 GB of shared memory.
+- **Database roles:** created by `docker/postgres-init/01-roles.sh` on first start.
+  - `seo_migrator`: owns the database and bypasses RLS.
+  - `seo_app`: `NOBYPASSRLS`. The API and worker use only this role.
+- **Model key:** `ANTHROPIC_API_KEY` reaches only the worker and admin.
+
+`tests/schema/test_deploy.py` checks all of this, and also that no secret value appears in compose or Dockerfiles.
+
+### D-084 · Secrets are generated on the user's machine
+`start.sh` and `start.ps1` write `.env` (mode 600 on Mac and Linux) with random hex values from the OS random source, and never print them. The Claude key is typed at a hidden prompt into the user's own terminal and goes only into `.env`. It is never part of the repo, an image or a chat. `.env` is git- and docker-ignored.
+
+### D-085 · First-run seed is the three real v1 stores
+`docker/seed_demo.py` creates the agency, the reviewer (name and email as typed at first run) and the three stores used so far:
+- sapfitwear.com (Shopify, Egyptian dialect).
+- salla.sa/baytaltmar.com (Salla, Saudi dialect).
+- qharft.zid.store (Zid, Saudi dialect).
+
+Each gets the default question set. It does nothing once the agency has clients. Approvals are never seeded: the reviewer gives each one through screen 8.
+
+### D-086 · MinIO image pinned
+MinIO stopped publishing new community images in 2025, so `minio/minio:RELEASE.2025-04-22T22-12-26Z` is pinned and can be overridden with `MINIO_IMAGE`. The app speaks plain S3 (boto3), so any S3-compatible store works.
+
+### D-087 · How Phase 6 was verified
+In the build session, Docker Hub was rate-limited and its mirror was not on the network allowlist. Only the Playwright image (from MCR) could be pulled. The stack was therefore verified with local stand-ins tagged with the official names:
+- **Python base:** Ubuntu with Python 3.12, built from the Playwright image.
+- **Postgres:** Ubuntu's PostgreSQL 16, with an entrypoint that mimics the official one (initdb, password, `initdb.d`).
+- **Redis:** Ubuntu's Redis 7.
+- **MinIO:** moto's S3 server.
+
+The project files were not changed for this.
+
+**Verified:**
+- **One command:** `./start.sh` built everything, all six services were healthy, migrations and the bucket were applied, and the three stores were seeded.
+- **Sign-in:** a sign-in link was printed.
+- **Live run in containers on the real Zid store:** crawl → catalog → Chromium render → `awaiting_evidence` → build. The technical audit and AI-visibility reports came out at v1, `pending_review`, 48 numbers, each with its source. The model step was skipped with `provider_not_configured`.
+- **Screens:** 2, 5, 7 and 8 load against the containers with no console errors.
+- **Database security:** RLS is enabled and forced on all 22 tables, and `seo_app` has no bypass.
+
+**Not verified:** the official images themselves. They are standard, and the first `./start.sh` on a normal machine pulls them.

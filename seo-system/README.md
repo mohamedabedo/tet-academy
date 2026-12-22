@@ -6,7 +6,39 @@ Built from `BLUEPRINT_ar` and the v1 build prompt. It lives in this folder and i
 - `DECISIONS.md`: blueprint gaps and conflicts, with the decision taken for each
 - `ROADMAP.md`: v1 → v2 → v3 SaaS direction
 
-Status: **Phase 5 done**: Arabic RTL screens 2, 4, 5, 7 and 8 at `/app` (each in empty, loading, error and done states), on top of the model gateway (Phase 4), the HTTP API (Phase 3) and the pipeline library, worker, renderer and report builder (Phase 2). All guards are green. Real runs so far: sapfitwear.com (Shopify), salla.sa/baytaltmar.com (Salla) and qharft.zid.store (Zid).
+Status: **Phase 6 done**: the whole v1 stack (api, worker, renderer, postgres, redis, minio) starts with one command. It sits on top of the Arabic RTL screens (Phase 5), the model gateway (Phase 4), the HTTP API (Phase 3) and the pipeline (Phase 2). All guards are green. Real runs so far: sapfitwear.com (Shopify), salla.sa/baytaltmar.com (Salla) and qharft.zid.store (Zid).
+
+## Run it (Docker, one command)
+
+Needs Docker Desktop (Mac/Windows) or Docker Engine with the compose plugin (Linux).
+
+```bash
+./start.sh                                         # Mac / Linux
+powershell -ExecutionPolicy Bypass -File start.ps1 # Windows
+```
+
+**First run:**
+1. Asks for your name (shown on approvals), your email, and optionally a Claude API key. Everything stays in `.env` on your machine.
+2. Writes `.env` with random passwords and secrets.
+3. Builds and starts api, worker, renderer, postgres, redis and minio.
+4. `setup` runs the migrations and creates the bucket.
+5. Seeds the three stores.
+6. Prints your sign-in link (`http://localhost:8000/app#token=…`).
+
+**Later runs:** start the stack and print a fresh link.
+
+**Admin CLI:**
+```bash
+docker compose run --rm admin python -m seo_worker.cli build --run-id <id> --inline
+docker compose run --rm -T admin python -m seo_worker.cli paste-answer --run-id <id> --question q1 --engine chatgpt --file /dev/stdin < answer.txt
+docker compose run --rm admin python -m seo_app.cli issue-token --email you@agency --link http://localhost:8000
+docker compose down        # stop (data stays in volumes)
+docker compose down -v     # stop and delete all data
+```
+
+**Model key:**
+- To add or change it later, edit `ANTHROPIC_API_KEY` in `.env`, then run `docker compose up -d worker`.
+- Only the worker (and the admin CLI) receive it.
 
 ## Setup and tests
 

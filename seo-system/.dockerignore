@@ -1,0 +1,10 @@
+.venv
+**/__pycache__
+**/node_modules
+.pytest_cache
+.env
+demo
+tests
+web/tests
+dump.rdb
+*.png

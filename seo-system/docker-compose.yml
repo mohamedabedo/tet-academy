@@ -1,0 +1,134 @@
+# v1 stack in one command (Phase 6): ./start.sh  (or start.ps1 on Windows), which writes .env
+# with random secrets on first run and then runs `docker compose up -d --build`.
+# Services: postgres, redis, minio, setup (migrations + bucket, runs once), api, worker, renderer.
+# `admin` (profile "tools") runs the CLI: seed a client, issue a sign-in link, build a run.
+
+x-db: &db
+  DATABASE_URL: postgresql://seo_app:${SEO_APP_PASSWORD:?run start.sh first}@postgres:5432/seo
+  REDIS_URL: redis://redis:6379/0
+  S3_ENDPOINT: http://minio:9000
+  S3_BUCKET: seo-evidence
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:?run start.sh first}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:?run start.sh first}
+  CRAWLER_USER_AGENT: ${CRAWLER_USER_AGENT:-SEOPilotBot/1.0}
+  TZ: UTC
+
+x-migrator: &migrator
+  MIGRATOR_DSN: postgresql://seo_migrator:${SEO_MIGRATOR_PASSWORD:?run start.sh first}@postgres:5432/seo
+  APP_DB_ROLE: seo_app
+
+x-app: &app
+  build: { context: ., dockerfile: docker/app.Dockerfile }
+  image: seo-system-app:v1
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run start.sh first}
+      SEO_MIGRATOR_PASSWORD: ${SEO_MIGRATOR_PASSWORD}
+      SEO_APP_PASSWORD: ${SEO_APP_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d seo"]
+      interval: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 30
+
+  minio:
+    # Pinned: MinIO stopped publishing new community images in 2025. Override with MINIO_IMAGE.
+    image: ${MINIO_IMAGE:-minio/minio:RELEASE.2025-04-22T22-12-26Z}
+    restart: unless-stopped
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
+    volumes: [miniodata:/data]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 3s
+      retries: 30
+
+  setup:
+    <<: *app
+    restart: "no"
+    command: ["sh", "-c", "python -m seo_db.migrate up && python docker/ensure_bucket.py"]
+    environment: { <<: [*db, *migrator] }
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio: { condition: service_healthy }
+
+  renderer:
+    build: { context: ., dockerfile: docker/renderer.Dockerfile }
+    image: seo-system-renderer:v1
+    restart: unless-stopped
+    shm_size: 1gb
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      retries: 20
+
+  api:
+    <<: *app
+    environment:
+      <<: *db
+      JWT_SECRET: ${JWT_SECRET:?run start.sh first}
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+      EVENTS_MAX_S: "1800"
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 5s
+      retries: 20
+
+  worker:
+    <<: *app
+    command: ["arq", "seo_worker.arq_app.WorkerSettings"]
+    environment:
+      <<: *db
+      RENDERER_URL: http://renderer:3100
+      # Only the worker hosts the model gateway, so only it sees the key (empty = model steps skipped).
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MODEL_TIMEOUT_S: ${MODEL_TIMEOUT_S:-120}
+      MODEL_MAX_RETRIES: ${MODEL_MAX_RETRIES:-2}
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      renderer: { condition: service_healthy }
+
+  admin:
+    <<: *app
+    profiles: ["tools"]
+    restart: "no"
+    command: ["python", "-m", "seo_worker.cli", "--help"]
+    environment:
+      <<: [*db, *migrator]
+      JWT_SECRET: ${JWT_SECRET}
+      RENDERER_URL: http://renderer:3100
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MODEL_TIMEOUT_S: ${MODEL_TIMEOUT_S:-120}
+      MODEL_MAX_RETRIES: ${MODEL_MAX_RETRIES:-2}
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
